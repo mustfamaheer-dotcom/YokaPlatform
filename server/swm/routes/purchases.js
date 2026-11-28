@@ -864,10 +864,10 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_ma
         const currentProdCost = parseFloat(prod.cost_price) || 0;
         const currentProdSelling = parseFloat(prod.selling_price) || 0;
         const targetCost = unitCost;
-        const targetSelling = sellingPrice !== null ? sellingPrice : currentProdSelling;
+        const targetSelling = (sellingPrice !== null && sellingPrice > 0) ? sellingPrice : currentProdSelling;
 
         const costChanged = Math.abs(currentProdCost - targetCost) > 0.0001;
-        const sellingChanged = sellingPrice !== null && Math.abs(currentProdSelling - targetSelling) > 0.0001;
+        const sellingChanged = sellingPrice !== null && sellingPrice > 0 && Math.abs(currentProdSelling - targetSelling) > 0.0001;
 
         if (costChanged || sellingChanged) {
           await client.query(
@@ -885,6 +885,18 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_ma
             oldValue: { cost_price: currentProdCost, selling_price: currentProdSelling },
             newValue: { cost_price: targetCost, selling_price: targetSelling }
           });
+        }
+
+        if (effectiveVariantId && sellingPrice !== null && sellingPrice > 0) {
+          // Ensure variant price_modifier aligns with final selling price
+          const modifier = sellingPrice - targetSelling;
+          await client.query(
+            `UPDATE product_variants
+             SET price_modifier = $1,
+                 updated_at = NOW()
+             WHERE id = $2`,
+            [modifier, effectiveVariantId]
+          );
         }
 
         // 5. Insert audit row into inventory_movements

@@ -1166,7 +1166,7 @@ export default function GroupsAndItems({ currentUser: propUser, autoOpenCreate, 
       }
     },
     {
-      title: 'سعر البيع للجمهور',
+      title: 'سعر البيع النهائي (ج.م)',
       dataIndex: 'selling_price',
       key: 'selling_price',
       width: 145,
@@ -2020,15 +2020,15 @@ export default function GroupsAndItems({ currentUser: propUser, autoOpenCreate, 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 12 }}>
               <DollarOutlined style={{ color: '#16a34a', fontSize: 16 }} />
               <Text strong style={{ color: '#15803d', fontSize: 14 }}>
-                تسعير الصنف (سعر البيع للجمهور وسعر الشراء):
+                تسعير الصنف (سعر البيع النهائي وسعر التكلفة):
               </Text>
             </div>
             <Row gutter={16}>
               <Col xs={24} sm={8}>
                 <Form.Item
                   name="selling_price"
-                  label={<Text strong style={{ color: '#15803d' }}>سعر البيع للجمهور (قطاعي) *</Text>}
-                  rules={[{ required: true, message: 'يرجى إدخال سعر البيع للجمهور' }]}
+                  label={<Text strong style={{ color: '#15803d' }}>سعر البيع النهائي (ج.م) *</Text>}
+                  rules={[{ required: true, message: 'يرجى إدخال سعر البيع النهائي' }]}
                 >
                   <InputNumber
                     style={{ width: '100%' }}
@@ -2750,7 +2750,7 @@ export default function GroupsAndItems({ currentUser: propUser, autoOpenCreate, 
                 </Col>
 
                 <Col span={8}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>سعر البيع للجمهور:</Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>سعر البيع النهائي:</Text>
                   <div style={{ fontWeight: 'bold', fontSize: 15, marginTop: 2 }}>
                     {parseFloat(reviewedProduct.selling_price || 0) > 0 ? (
                       <span style={{ color: '#2563eb' }}>{parseFloat(reviewedProduct.selling_price).toLocaleString()} ج.م</span>

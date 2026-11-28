@@ -1297,7 +1297,7 @@ export default function POS({ currentUser }) {
                     <th style={{ padding: '10px 10px' }}>اسم الصنف والمواصفات</th>
                     <th style={{ padding: '10px 10px', width: 95, textAlign: 'center' }}>المخزون</th>
                     <th style={{ padding: '10px 10px', width: 130, textAlign: 'center' }}>الكمية</th>
-                    <th style={{ padding: '10px 10px', width: 115, textAlign: 'center' }}>سعر الجمهور</th>
+                    <th style={{ padding: '10px 10px', width: 130, textAlign: 'center' }}>سعر البيع النهائي (ج.م)</th>
                     <th style={{ padding: '10px 10px', width: 115, textAlign: 'center' }}>الإجمالي</th>
                     <th style={{ padding: '10px 6px', width: 44, textAlign: 'center' }}></th>
                   </tr>
@@ -1804,10 +1804,10 @@ export default function POS({ currentUser }) {
                     )
                   },
                   {
-                    title: 'سعر البيع للجمهور',
+                    title: 'سعر البيع النهائي (ج.م)',
                     dataIndex: 'unit_price',
                     key: 'unit_price',
-                    width: 135,
+                    width: 145,
                     render: (p) => (
                       <Text strong style={{ color: p > 0 ? '#16a34a' : '#dc2626', fontSize: 13 }}>
                         {p > 0 ? `${p.toFixed(2)} ج.م` : '0.00 ج.م (غير مسعر)'}

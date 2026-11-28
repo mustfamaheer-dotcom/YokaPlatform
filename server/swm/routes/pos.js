@@ -17,7 +17,7 @@ router.use((req, res, next) => {
     try {
       const decoded = jwt.verify(token, JWT_SECRET);
       req.user = decoded;
-    } catch (e) {}
+    } catch (e) { }
   }
   if (req.user && req.user.role === 'warehouse_manager') {
     return res.status(403).json({
@@ -43,7 +43,7 @@ async function resolveBranchId(req) {
   try {
     const [mainB] = await query(`SELECT id FROM branches WHERE status = 'active' ORDER BY is_main DESC, id ASC LIMIT 1`);
     if (mainB && mainB.id) return mainB.id;
-  } catch (e) {}
+  } catch (e) { }
   return 1;
 }
 
@@ -327,7 +327,7 @@ router.get('/shift/current', requireAuth, requireBranchScope, async (req, res) =
       branchSafe = created;
     }
 
-    const shiftStartTime = activeShift?.opened_at || register.updated_at || new Date(new Date().setHours(0,0,0,0));
+    const shiftStartTime = activeShift?.opened_at || register.updated_at || new Date(new Date().setHours(0, 0, 0, 0));
 
     // Live aggregated sales
     const salesInvoices = await query(
@@ -627,7 +627,18 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
              p.selling_price,
              p.sale_price,
              p.cost_price,
-             (SELECT pii.selling_price FROM purchase_invoice_items pii WHERE pii.product_id = p.id AND pii.selling_price > 0 ORDER BY pii.id DESC LIMIT 1) AS purchase_selling_price,
+             (SELECT pii.selling_price 
+              FROM purchase_invoice_items pii 
+              WHERE pii.variant_id = pv.id AND pii.selling_price > 0 
+              ORDER BY pii.id DESC LIMIT 1) AS variant_purchase_selling_price,
+             (SELECT pii.selling_price 
+              FROM purchase_invoice_items pii 
+              WHERE pii.product_id = p.id AND (pii.variant_id IS NULL OR pv.id IS NULL) AND pii.selling_price > 0 
+              ORDER BY pii.id DESC LIMIT 1) AS base_purchase_selling_price,
+             (SELECT pii.selling_price 
+              FROM purchase_invoice_items pii 
+              WHERE pii.product_id = p.id AND pii.selling_price > 0 
+              ORDER BY pii.id DESC LIMIT 1) AS any_purchase_selling_price,
              pv.id AS variant_id,
              pv.variant_sku,
              pv.barcode AS variant_barcode,
@@ -652,21 +663,27 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
     const results = await query(sql, params);
 
     const formatted = results.map(row => {
+      const rawVarPurchase = parseFloat(row.variant_purchase_selling_price);
+      const rawBasePurchase = parseFloat(row.base_purchase_selling_price);
+      const rawAnyPurchase = parseFloat(row.any_purchase_selling_price);
       const rawSale = parseFloat(row.sale_price);
       const rawSelling = parseFloat(row.selling_price);
-      const rawPurchase = parseFloat(row.purchase_selling_price);
 
-      let basePrice = 0;
-      if (!isNaN(rawSale) && rawSale > 0) {
-        basePrice = rawSale;
-      } else if (!isNaN(rawSelling) && rawSelling > 0) {
-        basePrice = rawSelling;
-      } else if (!isNaN(rawPurchase) && rawPurchase > 0) {
-        basePrice = rawPurchase;
+      // Prioritize "سعر البيع النهائي (ج.م)" entered in purchase invoice
+      let finalPrice = 0;
+      if (!isNaN(rawVarPurchase) && rawVarPurchase > 0) {
+        finalPrice = rawVarPurchase;
+      } else if (!isNaN(rawBasePurchase) && rawBasePurchase > 0) {
+        finalPrice = rawBasePurchase;
+      } else if (!isNaN(rawAnyPurchase) && rawAnyPurchase > 0) {
+        finalPrice = rawAnyPurchase;
+      } else {
+        const basePrice = (!isNaN(rawSale) && rawSale > 0)
+          ? rawSale
+          : ((!isNaN(rawSelling) && rawSelling > 0) ? rawSelling : 0);
+        const modifier = parseFloat(row.price_modifier || 0);
+        finalPrice = Math.max(0, basePrice + modifier);
       }
-
-      const modifier = parseFloat(row.price_modifier || 0);
-      const finalPrice = Math.max(0, basePrice + modifier);
 
       return {
         product_id: row.product_id,
@@ -683,7 +700,7 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
           ? `${row.product_name} (${[row.color, row.size].filter(Boolean).join(' / ')})`
           : row.product_name,
         unit_price: finalPrice,
-        selling_price: (!isNaN(rawSelling) && rawSelling > 0) ? rawSelling : ((!isNaN(rawPurchase) && rawPurchase > 0) ? rawPurchase : 0),
+        selling_price: finalPrice,
         cost_price: parseFloat(row.cost_price) || 0,
         available_qty: parseInt(row.available_qty, 10)
       };
@@ -1634,7 +1651,7 @@ router.get('/expense-categories', requireAuth, async (req, res) => {
       try {
         const parsed = JSON.parse(rows[0].value);
         if (Array.isArray(parsed) && parsed.length > 0) categories = parsed;
-      } catch (e) {}
+      } catch (e) { }
     }
     return res.json({ success: true, data: categories });
   } catch (err) {
@@ -1659,7 +1676,7 @@ router.post('/expense-categories', requireAuth, requireRole(['super_admin', 'adm
     if (rows.length > 0 && rows[0].value) {
       try {
         categories = JSON.parse(rows[0].value);
-      } catch (e) {}
+      } catch (e) { }
     }
     if (!Array.isArray(categories) || categories.length === 0) {
       categories = [
@@ -1686,7 +1703,7 @@ router.post('/expense-categories', requireAuth, requireRole(['super_admin', 'adm
     await query(
       `INSERT INTO withdrawal_reasons (title, category) VALUES ($1, 'operational') ON CONFLICT (title) DO NOTHING`,
       [cleanCat]
-    ).catch(() => {});
+    ).catch(() => { });
 
     return res.json({ success: true, data: categories, message: `تم إضافة التصنيف "${cleanCat}" بنجاح وتعميمه على كافة الفروع` });
   } catch (err) {
@@ -1708,7 +1725,7 @@ router.delete('/expense-categories', requireAuth, requireRole(['super_admin']), 
     if (rows.length > 0 && rows[0].value) {
       try {
         categories = JSON.parse(rows[0].value);
-      } catch (e) {}
+      } catch (e) { }
     }
     categories = categories.filter(c => c !== category);
     await query(
