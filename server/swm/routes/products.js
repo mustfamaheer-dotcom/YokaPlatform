@@ -731,10 +731,17 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_ma
             ? String(v.barcode).trim()
             : generateValidEAN13('622');
 
+          const vSelling = v.selling_price !== undefined ? parseFloat(v.selling_price) : parseFloat(selling_price);
+          const vCost = v.cost_price !== undefined ? parseFloat(v.cost_price) : parseFloat(cost_price || 0);
+          const vWholesale = v.wholesale_price !== undefined ? (v.wholesale_price ? parseFloat(v.wholesale_price) : null) : (wholesale_price ? parseFloat(wholesale_price) : null);
+          const vSale = v.sale_price !== undefined ? (v.sale_price ? parseFloat(v.sale_price) : null) : (sale_price ? parseFloat(sale_price) : null);
+
           await client.query(
             `INSERT INTO product_variants (
-              product_id, variant_sku, barcode, color, size, material, price_modifier, image_url, status, created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', NOW(), NOW())`,
+              product_id, variant_sku, barcode, color, size, material, price_modifier, image_url,
+              selling_price, cost_price, wholesale_price, sale_price,
+              status, created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'active', NOW(), NOW())`,
             [
               productId,
               finalSku,
@@ -743,7 +750,11 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_ma
               v.size || null,
               v.material || null,
               v.price_modifier ? parseFloat(v.price_modifier) : 0,
-              variantImage
+              variantImage,
+              vSelling,
+              vCost,
+              vWholesale,
+              vSale
             ]
           );
         }
@@ -932,6 +943,14 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
             usedSkusInBatch.add(matchedVar.variant_sku);
 
             // Update matched existing variant - preserve existing ID & SKU!
+            const vSelling = v.selling_price !== undefined ? parseFloat(v.selling_price) : matchedVar.selling_price;
+            const vCost = v.cost_price !== undefined ? parseFloat(v.cost_price) : matchedVar.cost_price;
+            const vWholesale = v.wholesale_price !== undefined ? (v.wholesale_price ? parseFloat(v.wholesale_price) : null) : matchedVar.wholesale_price;
+            const vSale = v.sale_price !== undefined ? (v.sale_price ? parseFloat(v.sale_price) : null) : matchedVar.sale_price;
+            const vBarcode = (v.barcode && /^\d{12,14}$/.test(String(v.barcode).trim()))
+              ? String(v.barcode).trim()
+              : matchedVar.barcode;
+
             await client.query(
               `UPDATE product_variants SET
                 color = $1,
@@ -939,15 +958,25 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
                 material = COALESCE($3, material),
                 price_modifier = $4,
                 image_url = COALESCE($5, image_url),
+                barcode = COALESCE($6, barcode),
+                selling_price = COALESCE($7, selling_price),
+                cost_price = COALESCE($8, cost_price),
+                wholesale_price = $9,
+                sale_price = $10,
                 status = 'active',
                 updated_at = NOW()
-               WHERE id = $6`,
+               WHERE id = $11`,
               [
                 vColor,
                 vSize,
                 v.material || null,
                 vPriceMod,
                 vImg,
+                vBarcode,
+                vSelling,
+                vCost,
+                vWholesale,
+                vSale,
                 matchedVar.id
               ]
             );
@@ -963,10 +992,17 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
               ? String(v.barcode).trim()
               : generateValidEAN13('622');
 
+            const vSelling = v.selling_price !== undefined ? parseFloat(v.selling_price) : parseFloat(selling_price || old.selling_price || 0);
+            const vCost = v.cost_price !== undefined ? parseFloat(v.cost_price) : parseFloat(cost_price || old.cost_price || 0);
+            const vWholesale = v.wholesale_price !== undefined ? (v.wholesale_price ? parseFloat(v.wholesale_price) : null) : (wholesale_price ? parseFloat(wholesale_price) : old.wholesale_price);
+            const vSale = v.sale_price !== undefined ? (v.sale_price ? parseFloat(v.sale_price) : null) : (sale_price ? parseFloat(sale_price) : old.sale_price);
+
             await client.query(
               `INSERT INTO product_variants (
-                product_id, variant_sku, barcode, color, size, material, price_modifier, image_url, status, created_at, updated_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', NOW(), NOW())`,
+                product_id, variant_sku, barcode, color, size, material, price_modifier, image_url,
+                selling_price, cost_price, wholesale_price, sale_price,
+                status, created_at, updated_at
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'active', NOW(), NOW())`,
               [
                 id,
                 finalSku,
@@ -975,7 +1011,11 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
                 vSize,
                 v.material || null,
                 vPriceMod,
-                vImg || persistedFeaturedImage || null
+                vImg || persistedFeaturedImage || null,
+                vSelling,
+                vCost,
+                vWholesale,
+                vSale
               ]
             );
           }
@@ -1058,22 +1098,156 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
 
 /**
  * PATCH /api/swm/products/:id/price
- * Dedicated, audited endpoint for updating product selling/cost/wholesale/sale prices
+ * Dedicated, audited endpoint for updating product or specific variant selling/cost/wholesale/sale prices.
+ * When variant_id is provided, only that specific variant is updated independently without altering other variants.
  */
 router.patch('/:id/price', requireAuth, requireRole(['super_admin', 'admin', 'inventory_manager', 'warehouse_manager']), async (req, res) => {
   try {
     const { id } = req.params;
-    const { selling_price, cost_price, wholesale_price, sale_price, reason } = req.body;
+    const {
+      variant_id,
+      selling_price,
+      cost_price,
+      wholesale_price,
+      sale_price,
+      product_name,
+      barcode,
+      brand,
+      color,
+      size,
+      reason
+    } = req.body;
 
-    const [old] = await query(`SELECT * FROM products WHERE id = $1`, [id]);
-    if (!old) {
+    const [oldProduct] = await query(`SELECT * FROM products WHERE id = $1`, [id]);
+    if (!oldProduct) {
       return res.status(404).json({ success: false, message: 'الصنف غير موجود' });
     }
 
-    const newSelling = selling_price !== undefined ? parseFloat(selling_price) : parseFloat(old.selling_price);
-    const newCost = cost_price !== undefined ? parseFloat(cost_price) : parseFloat(old.cost_price || 0);
-    const newWholesale = wholesale_price !== undefined ? (wholesale_price ? parseFloat(wholesale_price) : null) : old.wholesale_price;
-    const newSale = sale_price !== undefined ? (sale_price ? parseFloat(sale_price) : null) : old.sale_price;
+    // 1. Independent Variant-Level Pricing & Attributes Update
+    if (variant_id) {
+      const [oldVariant] = await query(
+        `SELECT * FROM product_variants WHERE id = $1 AND product_id = $2`,
+        [variant_id, id]
+      );
+      if (!oldVariant) {
+        return res.status(404).json({ success: false, message: 'المتغير غير موجود لهذا الصنف' });
+      }
+
+      const newSelling = selling_price !== undefined ? parseFloat(selling_price) : parseFloat(oldVariant.selling_price || oldProduct.selling_price);
+      const newCost = cost_price !== undefined ? parseFloat(cost_price) : parseFloat(oldVariant.cost_price || oldProduct.cost_price || 0);
+      const newWholesale = wholesale_price !== undefined ? (wholesale_price ? parseFloat(wholesale_price) : null) : (oldVariant.wholesale_price || oldProduct.wholesale_price);
+      const newSale = sale_price !== undefined ? (sale_price ? parseFloat(sale_price) : null) : (oldVariant.sale_price || oldProduct.sale_price);
+
+      if (isNaN(newSelling) || newSelling <= 0) {
+        return res.status(400).json({ success: false, message: 'سعر البيع يجب أن يكون رقماً أكبر من صفر' });
+      }
+      if (isNaN(newCost) || newCost < 0) {
+        return res.status(400).json({ success: false, message: 'سعر التكلفة لا يمكن أن يكون سالباً' });
+      }
+
+      const cleanVariantBarcode = barcode ? String(barcode).trim() : null;
+      const cleanVariantColor = color ? String(color).trim() : null;
+      const cleanVariantSize = size ? String(size).trim() : null;
+
+      const [updatedVariant] = await query(
+        `UPDATE product_variants SET
+          selling_price = $1,
+          cost_price = $2,
+          wholesale_price = $3,
+          sale_price = $4,
+          barcode = COALESCE($5, barcode),
+          color = COALESCE($6, color),
+          size = COALESCE($7, size),
+          updated_at = NOW()
+         WHERE id = $8
+         RETURNING *`,
+        [
+          newSelling,
+          newCost,
+          newWholesale,
+          newSale,
+          cleanVariantBarcode,
+          cleanVariantColor,
+          cleanVariantSize,
+          variant_id
+        ]
+      );
+
+      // Optionally sync product name or brand if supplied, WITHOUT touching master prices
+      if (product_name || brand) {
+        await query(
+          `UPDATE products SET
+            product_name = COALESCE($1, product_name),
+            brand = COALESCE($2, brand),
+            updated_at = NOW()
+           WHERE id = $3`,
+          [product_name ? String(product_name).trim() : null, brand ? String(brand).trim() : null, id]
+        );
+      }
+
+      // Sync master color and size representation if color or size was altered
+      if (cleanVariantColor || cleanVariantSize) {
+        const activeVariantsRes = await query(
+          `SELECT DISTINCT color, size FROM product_variants WHERE product_id = $1 AND status = 'active'`,
+          [id]
+        );
+        const activeRows = activeVariantsRes || [];
+        const activeColors = [...new Set(activeRows.map(r => r.color).filter(Boolean))].join(' / ');
+        const activeSizes = [...new Set(activeRows.map(r => r.size).filter(Boolean))].join(' / ');
+        await query(`UPDATE products SET color = $1, size = $2 WHERE id = $3`, [activeColors || null, activeSizes || null, id]);
+      }
+
+      // Audit activity log
+      logActivity({
+        userId: req.user.id,
+        branchId: req.user.branchId,
+        actionType: 'UPDATE_VARIANT_PRICE',
+        entityType: 'product_variants',
+        entityId: variant_id,
+        oldValue: {
+          selling_price: oldVariant.selling_price || oldProduct.selling_price,
+          cost_price: oldVariant.cost_price || oldProduct.cost_price,
+          wholesale_price: oldVariant.wholesale_price || oldProduct.wholesale_price,
+          sale_price: oldVariant.sale_price || oldProduct.sale_price,
+          color: oldVariant.color,
+          size: oldVariant.size,
+          barcode: oldVariant.barcode
+        },
+        newValue: {
+          selling_price: newSelling,
+          cost_price: newCost,
+          wholesale_price: newWholesale,
+          sale_price: newSale,
+          color: updatedVariant.color,
+          size: updatedVariant.size,
+          barcode: updatedVariant.barcode
+        },
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+        notes: reason || `تم تعديل سعر المتغير (${updatedVariant.color || ''} ${updatedVariant.size || ''}) للصنف (${oldProduct.product_name}) إلى ${newSelling} ج.م`
+      });
+
+      // Invalidate Redis caches
+      try {
+        const redis = require('../../shared/redis');
+        await redis.del(`ecp:seo:product:${oldProduct.slug}`);
+        const catalogKeys = await redis.keys('ecp:catalog:*');
+        if (catalogKeys.length > 0) await redis.del(catalogKeys);
+      } catch (e) { }
+
+      return res.json({
+        success: true,
+        message: 'تم تحديث واعتماد سعر وبيانات المتغير بنجاح دون التأثير على باقي المتغيرات',
+        data: updatedVariant,
+        is_variant: true
+      });
+    }
+
+    // 2. Master Product Level Pricing Update
+    const newSelling = selling_price !== undefined ? parseFloat(selling_price) : parseFloat(oldProduct.selling_price);
+    const newCost = cost_price !== undefined ? parseFloat(cost_price) : parseFloat(oldProduct.cost_price || 0);
+    const newWholesale = wholesale_price !== undefined ? (wholesale_price ? parseFloat(wholesale_price) : null) : oldProduct.wholesale_price;
+    const newSale = sale_price !== undefined ? (sale_price ? parseFloat(sale_price) : null) : oldProduct.sale_price;
 
     if (isNaN(newSelling) || newSelling <= 0) {
       return res.status(400).json({ success: false, message: 'سعر البيع يجب أن يكون رقماً أكبر من صفر' });
@@ -1088,10 +1262,22 @@ router.patch('/:id/price', requireAuth, requireRole(['super_admin', 'admin', 'in
         cost_price = $2,
         wholesale_price = $3,
         sale_price = $4,
+        product_name = COALESCE($5, product_name),
+        barcode = COALESCE($6, barcode),
+        brand = COALESCE($7, brand),
         updated_at = NOW()
-       WHERE id = $5
+       WHERE id = $8
        RETURNING *`,
-      [newSelling, newCost, newWholesale, newSale, id]
+      [
+        newSelling,
+        newCost,
+        newWholesale,
+        newSale,
+        product_name ? String(product_name).trim() : null,
+        barcode ? String(barcode).trim() : null,
+        brand ? String(brand).trim() : null,
+        id
+      ]
     );
 
     // Audit activity log
@@ -1102,10 +1288,10 @@ router.patch('/:id/price', requireAuth, requireRole(['super_admin', 'admin', 'in
       entityType: 'products',
       entityId: id,
       oldValue: {
-        selling_price: old.selling_price,
-        cost_price: old.cost_price,
-        wholesale_price: old.wholesale_price,
-        sale_price: old.sale_price
+        selling_price: oldProduct.selling_price,
+        cost_price: oldProduct.cost_price,
+        wholesale_price: oldProduct.wholesale_price,
+        sale_price: oldProduct.sale_price
       },
       newValue: {
         selling_price: newSelling,
@@ -1115,13 +1301,13 @@ router.patch('/:id/price', requireAuth, requireRole(['super_admin', 'admin', 'in
       },
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
-      notes: reason || `تم تعديل سعر الصنف (${old.product_name || id}) إلى ${newSelling} ج.م`
+      notes: reason || `تم تعديل سعر الصنف (${oldProduct.product_name || id}) إلى ${newSelling} ج.م`
     });
 
     // Invalidate Redis caches
     try {
       const redis = require('../../shared/redis');
-      await redis.del(`ecp:seo:product:${old.slug}`);
+      await redis.del(`ecp:seo:product:${oldProduct.slug}`);
       const catalogKeys = await redis.keys('ecp:catalog:*');
       if (catalogKeys.length > 0) await redis.del(catalogKeys);
     } catch (e) { }
@@ -1139,12 +1325,12 @@ router.patch('/:id/price', requireAuth, requireRole(['super_admin', 'admin', 'in
 
 /**
  * POST /api/swm/products/:id/variants
- * Add a new variant (color, size, etc.) to an existing product
+ * Add a new variant (color, size, etc.) to an existing product with independent pricing
  */
 router.post('/:id/variants', requireAuth, requireRole(['super_admin', 'admin', 'inventory_manager']), async (req, res) => {
   try {
     const { id } = req.params;
-    const { color, size, material, image_url } = req.body;
+    const { color, size, material, image_url, selling_price, cost_price, wholesale_price, sale_price } = req.body;
 
     const [prod] = await query(`SELECT * FROM products WHERE id = $1`, [id]);
     if (!prod) {
@@ -1184,12 +1370,19 @@ router.post('/:id/variants', requireAuth, requireRole(['super_admin', 'admin', '
       ? String(req.body.barcode).trim()
       : generateValidEAN13('622');
 
+    const vSelling = selling_price !== undefined ? parseFloat(selling_price) : parseFloat(prod.selling_price);
+    const vCost = cost_price !== undefined ? parseFloat(cost_price) : parseFloat(prod.cost_price || 0);
+    const vWholesale = wholesale_price !== undefined ? (wholesale_price ? parseFloat(wholesale_price) : null) : prod.wholesale_price;
+    const vSale = sale_price !== undefined ? (sale_price ? parseFloat(sale_price) : null) : prod.sale_price;
+
     const [newVariant] = await query(
       `INSERT INTO product_variants (
-        product_id, variant_sku, barcode, color, size, material, price_modifier, image_url, status, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, 0, $7, 'active', NOW(), NOW())
+        product_id, variant_sku, barcode, color, size, material, price_modifier, image_url,
+        selling_price, cost_price, wholesale_price, sale_price,
+        status, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9, $10, $11, 'active', NOW(), NOW())
       RETURNING *`,
-      [id, finalSku, variantBarcode, cleanColor, cleanSize, material || null, persistedImageUrl]
+      [id, finalSku, variantBarcode, cleanColor, cleanSize, material || null, persistedImageUrl, vSelling, vCost, vWholesale, vSale]
     );
 
     logActivity({

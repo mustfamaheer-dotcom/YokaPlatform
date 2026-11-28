@@ -611,6 +611,8 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
         OR p.product_name ILIKE $${pIdx + 1}
         OR p.brand ILIKE $${pIdx + 1}
         OR pv.variant_sku ILIKE $${pIdx + 1}
+        OR pv.color ILIKE $${pIdx + 1}
+        OR pv.size ILIKE $${pIdx + 1}
       )`);
       params.push(clean, `%${clean}%`);
       pIdx += 2;
@@ -627,6 +629,9 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
              p.selling_price,
              p.sale_price,
              p.cost_price,
+             pv.selling_price AS variant_selling_price,
+             pv.cost_price AS variant_cost_price,
+             pv.sale_price AS variant_sale_price,
              (SELECT pii.selling_price 
               FROM purchase_invoice_items pii 
               WHERE pii.variant_id = pv.id AND pii.selling_price > 0 
@@ -656,6 +661,7 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
                                           AND ib_base.variant_id IS NULL
                                           AND ib_base.branch_id = $1
       WHERE ${whereClauses.join(' AND ')}
+        AND (pv.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))
       ORDER BY p.id DESC, pv.id ASC
       LIMIT ${limitNum}
     `;
@@ -663,15 +669,18 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
     const results = await query(sql, params);
 
     const formatted = results.map(row => {
+      const rawVarDirect = parseFloat(row.variant_selling_price);
       const rawVarPurchase = parseFloat(row.variant_purchase_selling_price);
       const rawBasePurchase = parseFloat(row.base_purchase_selling_price);
       const rawAnyPurchase = parseFloat(row.any_purchase_selling_price);
-      const rawSale = parseFloat(row.sale_price);
+      const rawSale = parseFloat(row.variant_sale_price || row.sale_price);
       const rawSelling = parseFloat(row.selling_price);
 
-      // Prioritize "سعر البيع النهائي (ج.م)" entered in purchase invoice
+      // Prioritize explicit variant selling_price, then purchase invoice final price
       let finalPrice = 0;
-      if (!isNaN(rawVarPurchase) && rawVarPurchase > 0) {
+      if (!isNaN(rawVarDirect) && rawVarDirect > 0) {
+        finalPrice = rawVarDirect;
+      } else if (!isNaN(rawVarPurchase) && rawVarPurchase > 0) {
         finalPrice = rawVarPurchase;
       } else if (!isNaN(rawBasePurchase) && rawBasePurchase > 0) {
         finalPrice = rawBasePurchase;
@@ -701,7 +710,7 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
           : row.product_name,
         unit_price: finalPrice,
         selling_price: finalPrice,
-        cost_price: parseFloat(row.cost_price) || 0,
+        cost_price: parseFloat(row.variant_cost_price || row.cost_price) || 0,
         available_qty: parseInt(row.available_qty, 10)
       };
     });
@@ -837,6 +846,17 @@ router.post('/sale', requireAuth, requireBranchScope, async (req, res) => {
           [item.product_id]
         )).rows;
 
+        let variantCost = null;
+        if (item.variant_id) {
+          const varCostRes = await client.query(
+            `SELECT cost_price FROM product_variants WHERE id = $1`,
+            [item.variant_id]
+          );
+          if (varCostRes.rows.length > 0 && varCostRes.rows[0].cost_price !== null) {
+            variantCost = parseFloat(varCostRes.rows[0].cost_price);
+          }
+        }
+
         const unitPrice = parseFloat(item.unit_price);
         const discPct = parseFloat(item.discount_pct || 0);
         const discAmt = parseFloat(item.discount_amount || (unitPrice * qty * (discPct / 100)));
@@ -854,7 +874,7 @@ router.post('/sale', requireAuth, requireBranchScope, async (req, res) => {
           discount_amount: discAmt,
           final_unit_price: finalUnitPrice,
           line_total: lineTotal,
-          cost_at_sale: parseFloat(prod?.cost_price || 0),
+          cost_at_sale: variantCost !== null ? variantCost : parseFloat(prod?.cost_price || 0),
           product_name: item.product_name || prod?.product_name,
           product_code: prod?.product_code,
           balance_id: balanceRow.id,

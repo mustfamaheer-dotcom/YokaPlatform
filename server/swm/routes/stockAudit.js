@@ -87,14 +87,15 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
         p.id AS product_id,
         p.product_name,
         p.product_code,
-        p.barcode,
+        COALESCE(v.barcode, p.barcode) AS barcode,
+        v.barcode AS variant_barcode,
         p.category_id,
         c.category_name,
         p.brand,
-        p.cost_price,
-        p.selling_price,
-        p.wholesale_price,
-        p.sale_price,
+        COALESCE(v.cost_price, p.cost_price) AS cost_price,
+        COALESCE(v.selling_price, p.selling_price) AS selling_price,
+        COALESCE(v.wholesale_price, p.wholesale_price) AS wholesale_price,
+        COALESCE(v.sale_price, p.sale_price) AS sale_price,
         p.featured_image,
         p.reorder_level,
         p.status AS product_status,
@@ -111,15 +112,15 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
         b.branch_code,
         b.branch_type,
         ib.id AS balance_id,
-        (COALESCE(ib.available_qty, 0) * CAST(p.cost_price AS NUMERIC)) AS stock_value
+        (COALESCE(ib.available_qty, 0) * CAST(COALESCE(v.cost_price, p.cost_price) AS NUMERIC)) AS stock_value
       FROM products p
       LEFT JOIN product_categories c ON c.id = p.category_id
-      LEFT JOIN product_variants v ON v.product_id = p.id
+      LEFT JOIN product_variants v ON v.product_id = p.id AND (v.status = 'active' OR v.status IS NULL)
       LEFT JOIN inventory_balances ib ON ib.product_id = p.id
         AND (ib.variant_id = v.id OR (ib.variant_id IS NULL AND v.id IS NULL))
         ${branchJoinSql}
       LEFT JOIN branches b ON b.id = ib.branch_id
-      ${baseWhereSql}
+      ${baseWhereSql ? `${baseWhereSql} AND (v.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))` : `WHERE (v.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))`}
       ORDER BY p.id ASC, v.id ASC NULLS FIRST
     `;
 

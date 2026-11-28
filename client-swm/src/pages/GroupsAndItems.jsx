@@ -700,6 +700,9 @@ export default function GroupsAndItems({ currentUser: propUser, autoOpenCreate, 
                 sku: existingMatch.variant_sku, // PRESERVE EXISTING SKU!
                 barcode: existingMatch.barcode || generateValidEAN13('622'),
                 price_modifier: existingMatch.price_modifier || 0,
+                selling_price: existingMatch.selling_price || values.selling_price,
+                cost_price: existingMatch.cost_price || values.cost_price,
+                wholesale_price: existingMatch.wholesale_price || values.wholesale_price,
                 image_url: (!isCustomNoImages && colorImages[c]) || defaultFeatured || existingMatch.image_url || null
               };
             }
@@ -718,6 +721,9 @@ export default function GroupsAndItems({ currentUser: propUser, autoOpenCreate, 
               sku: finalSku,
               barcode: generateValidEAN13('622'),
               price_modifier: 0,
+              selling_price: values.selling_price,
+              cost_price: values.cost_price,
+              wholesale_price: values.wholesale_price,
               image_url: (!isCustomNoImages && colorImages[c]) || defaultFeatured || null
             };
           })
@@ -736,6 +742,9 @@ export default function GroupsAndItems({ currentUser: propUser, autoOpenCreate, 
           sku: existingMatch?.variant_sku || values.product_code,
           barcode: values.barcode || existingMatch?.barcode || generateValidEAN13('622'),
           price_modifier: existingMatch?.price_modifier || 0,
+          selling_price: existingMatch?.selling_price || values.selling_price,
+          cost_price: existingMatch?.cost_price || values.cost_price,
+          wholesale_price: existingMatch?.wholesale_price || values.wholesale_price,
           image_url: (!isCustomNoImages && values.color && colorImages[values.color]) || defaultFeatured || existingMatch?.image_url || null
         }];
       }

@@ -44,7 +44,8 @@ import {
   BarsOutlined,
   InfoCircleOutlined,
   EyeOutlined,
-  EditOutlined
+  EditOutlined,
+  TagsOutlined
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api from '../api';
@@ -88,8 +89,12 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
   const handleOpenEditProduct = (item) => {
     setEditingProduct(item);
 
-    // Compute multi-branch breakdown for this product
-    const matching = items.filter(it => it.product_id === item.product_id);
+    // Compute multi-branch breakdown for this product or specific variant
+    const matching = items.filter(it =>
+      item.variant_id
+        ? (it.product_id === item.product_id && it.variant_id === item.variant_id)
+        : (it.product_id === item.product_id)
+    );
     const branchMap = new Map();
     matching.forEach(it => {
       const bId = String(it.branch_id || 'main');
@@ -105,8 +110,10 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
 
     productEditForm.setFieldsValue({
       product_name: item.product_name,
-      barcode: item.barcode || '',
+      barcode: item.variant_barcode || item.barcode || '',
       brand: item.brand || '',
+      color: item.color || '',
+      size: item.size || '',
       selling_price: item.selling_price !== undefined ? parseFloat(item.selling_price) : 0,
       cost_price: item.cost_price !== undefined ? parseFloat(item.cost_price) : 0,
       wholesale_price: item.wholesale_price ? parseFloat(item.wholesale_price) : undefined,
@@ -123,9 +130,12 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
       setProductEditSubmitting(true);
 
       const payload = {
+        variant_id: editingProduct.variant_id || null,
         product_name: values.product_name,
         barcode: values.barcode,
         brand: values.brand,
+        color: values.color,
+        size: values.size,
         selling_price: values.selling_price,
         cost_price: values.cost_price,
         wholesale_price: values.wholesale_price,
@@ -141,13 +151,19 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
         // Optimistically update items state while preserving all modified physical inventory count rows
         setItems(prevItems =>
           prevItems.map(it => {
-            if (it.product_id === editingProduct.product_id) {
+            const isMatch = editingProduct.variant_id
+              ? (it.product_id === editingProduct.product_id && it.variant_id === editingProduct.variant_id)
+              : (it.product_id === editingProduct.product_id);
+
+            if (isMatch) {
               const newCost = values.cost_price !== undefined ? values.cost_price : it.cost_price;
               const newSelling = values.selling_price !== undefined ? values.selling_price : it.selling_price;
               const sysQty = parseInt(it.system_qty || 0, 10);
               return {
                 ...it,
                 product_name: values.product_name || it.product_name,
+                color: values.color !== undefined ? values.color : it.color,
+                size: values.size !== undefined ? values.size : it.size,
                 barcode: values.barcode !== undefined ? values.barcode : it.barcode,
                 brand: values.brand !== undefined ? values.brand : it.brand,
                 cost_price: newCost,
@@ -161,17 +177,25 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
           })
         );
 
-        if (reviewedItem && reviewedItem.product_id === editingProduct.product_id) {
-          setReviewedItem(prev => ({
-            ...prev,
-            product_name: values.product_name || prev.product_name,
-            barcode: values.barcode !== undefined ? values.barcode : prev.barcode,
-            brand: values.brand !== undefined ? values.brand : prev.brand,
-            cost_price: values.cost_price,
-            selling_price: values.selling_price,
-            wholesale_price: values.wholesale_price,
-            sale_price: values.sale_price
-          }));
+        if (reviewedItem) {
+          const isMatchReview = editingProduct.variant_id
+            ? (reviewedItem.product_id === editingProduct.product_id && reviewedItem.variant_id === editingProduct.variant_id)
+            : (reviewedItem.product_id === editingProduct.product_id);
+
+          if (isMatchReview) {
+            setReviewedItem(prev => ({
+              ...prev,
+              product_name: values.product_name || prev.product_name,
+              color: values.color !== undefined ? values.color : prev.color,
+              size: values.size !== undefined ? values.size : prev.size,
+              barcode: values.barcode !== undefined ? values.barcode : prev.barcode,
+              brand: values.brand !== undefined ? values.brand : prev.brand,
+              cost_price: values.cost_price,
+              selling_price: values.selling_price,
+              wholesale_price: values.wholesale_price,
+              sale_price: values.sale_price
+            }));
+          }
         }
       }
     } catch (err) {
@@ -1608,48 +1632,97 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
           <Alert
             type="info"
             showIcon
-            message="تحديث فوري لأسعار الصنف وتقييم المخزون"
-            description="يتم اعتماد التعديلات هنا فورياً على مستوى النظام (نقاط بيع الفروع، المتجر الإلكتروني، وتقييم رصيد المخزن الحالي دون التأثير على الجرد الفعلي المحصى)."
+            message={editingProduct?.variant_id ? "تعديل مستقل لسعر وبيانات هذا المتغير فقط" : "تحديث فوري لأسعار الصنف وتقييم المخزون"}
+            description={editingProduct?.variant_id 
+              ? "يتم تطبيق هذا السعر والتعديلات حصرياً على هذا المتغير المحدد (اللون والمقاس المحدد) دون التأثير على أسعار باقي المتغيرات، ويسمع فورياً في الكاشير POS والمتجر والجرد."
+              : "يتم اعتماد التعديلات هنا فورياً على مستوى النظام (نقاط بيع الفروع، المتجر الإلكتروني، وتقييم رصيد المخزن الحالي دون التأثير على الجرد الفعلي المحصى)."}
             style={{ marginBottom: 12, border: '1px solid #bfdbfe', backgroundColor: '#eff6ff' }}
           />
 
-          {/* Multi-Branch Stock & Unified Pricing Notice */}
-          <div style={{
-            backgroundColor: '#f0fdf4',
-            border: '1.5px solid #86efac',
-            borderRadius: 8,
-            padding: '12px 14px',
-            marginBottom: 16
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <Space align="middle">
-                <ShopOutlined style={{ color: '#16a34a', fontSize: 16 }} />
-                <Text strong style={{ color: '#15803d', fontSize: 13 }}>
-                  نطاق تطبيق السعر: توحيد مركزي لجميع المخازن والفروع
-                </Text>
-              </Space>
-              <Tag color="green" style={{ fontWeight: 700 }}>
-                {editingProductBranches.length > 0 ? `متواجد في ${editingProductBranches.length} فروع` : 'المخزن الرئيسي'}
-              </Tag>
-            </div>
-
-            <div style={{ fontSize: 12, color: '#166534', marginBottom: 8, lineHeight: 1.6 }}>
-              تعديل السعر هنا هو <strong>تعديل مركزي شامل</strong> يُعتمد فورياً وبنقرة واحدة لجميع المخازن ونقاط بيع الفروع والمتجر الإلكتروني، دون الحاجة لتكرار التعديل لكل فرع على حدة.
-            </div>
-
-            {editingProductBranches.length > 0 && (
-              <div style={{ background: '#ffffff', borderRadius: 6, padding: '8px 10px', border: '1px solid #bbf7d0' }}>
-                <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>توزيع رصيد الصنف الحالي عبر الفروع:</div>
-                <Space size={[6, 6]} wrap>
-                  {editingProductBranches.map((b, idx) => (
-                    <Tag key={idx} color="geekblue" style={{ fontSize: 12, padding: '2px 8px' }}>
-                      <strong>{b.branch_name}:</strong> {b.qty} قطعة
-                    </Tag>
-                  ))}
+          {/* Variant-Specific Badge or Multi-Branch Notice */}
+          {editingProduct?.variant_id ? (
+            <div style={{
+              backgroundColor: '#f5f3ff',
+              border: '1.5px solid #c4b5fd',
+              borderRadius: 8,
+              padding: '12px 14px',
+              marginBottom: 16
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                <Space align="middle">
+                  <TagsOutlined style={{ color: '#7c3aed', fontSize: 16 }} />
+                  <Text strong style={{ color: '#6d28d9', fontSize: 13 }}>
+                    نطاق التعديل: متغير مستقل محدد (Variant-Level)
+                  </Text>
                 </Space>
+                <Tag color="purple" style={{ fontWeight: 700 }}>تعديل منفصل</Tag>
               </div>
-            )}
-          </div>
+
+              <div style={{ fontSize: 12, color: '#5b21b6', marginBottom: 8, lineHeight: 1.6 }}>
+                تعديل السعر أو اللون أو المقاس هنا <strong>يخص هذا المتغير بمفرده</strong>. جميع المقاسات والألوان الأخرى لن تتأثر إطلاقاً.
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                {editingProduct.color && (
+                  <Tag color="blue" style={{ fontSize: 12, padding: '2px 8px' }}>
+                    اللون: <strong>{editingProduct.color}</strong>
+                  </Tag>
+                )}
+                {editingProduct.size && (
+                  <Tag color="cyan" style={{ fontSize: 12, padding: '2px 8px' }}>
+                    المقاس: <strong>{editingProduct.size}</strong>
+                  </Tag>
+                )}
+                {editingProduct.variant_sku && (
+                  <Tag color="geekblue" style={{ fontFamily: 'monospace', fontSize: 12, padding: '2px 8px' }}>
+                    كود المتغير: <strong>{editingProduct.variant_sku}</strong>
+                  </Tag>
+                )}
+                {editingProductBranches.length > 0 && (
+                  <Tag color="green" style={{ fontSize: 12, padding: '2px 8px' }}>
+                    الرصيد بالفرع: <strong>{editingProductBranches.reduce((s, b) => s + b.qty, 0)} قطعة</strong>
+                  </Tag>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div style={{
+              backgroundColor: '#f0fdf4',
+              border: '1.5px solid #86efac',
+              borderRadius: 8,
+              padding: '12px 14px',
+              marginBottom: 16
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                <Space align="middle">
+                  <ShopOutlined style={{ color: '#16a34a', fontSize: 16 }} />
+                  <Text strong style={{ color: '#15803d', fontSize: 13 }}>
+                    نطاق تطبيق السعر: توحيد مركزي لجميع المخازن والفروع
+                  </Text>
+                </Space>
+                <Tag color="green" style={{ fontWeight: 700 }}>
+                  {editingProductBranches.length > 0 ? `متواجد في ${editingProductBranches.length} فروع` : 'المخزن الرئيسي'}
+                </Tag>
+              </div>
+
+              <div style={{ fontSize: 12, color: '#166534', marginBottom: 8, lineHeight: 1.6 }}>
+                تعديل السعر هنا هو <strong>تعديل مركزي شامل</strong> يُعتمد فورياً وبنقرة واحدة لجميع المخازن ونقاط بيع الفروع والمتجر الإلكتروني، دون الحاجة لتكرار التعديل لكل فرع على حدة.
+              </div>
+
+              {editingProductBranches.length > 0 && (
+                <div style={{ background: '#ffffff', borderRadius: 6, padding: '8px 10px', border: '1px solid #bbf7d0' }}>
+                  <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>توزيع رصيد الصنف الحالي عبر الفروع:</div>
+                  <Space size={[6, 6]} wrap>
+                    {editingProductBranches.map((b, idx) => (
+                      <Tag key={idx} color="geekblue" style={{ fontSize: 12, padding: '2px 8px' }}>
+                        <strong>{b.branch_name}:</strong> {b.qty} قطعة
+                      </Tag>
+                    ))}
+                  </Space>
+                </div>
+              )}
+            </div>
+          )}
 
           <Form form={productEditForm} layout="vertical">
             <Row gutter={16}>
@@ -1672,11 +1745,32 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
               </Col>
             </Row>
 
+            {editingProduct?.variant_id && (
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item
+                    name="color"
+                    label={<Text style={{ color: '#475569' }}>اللون (Color):</Text>}
+                  >
+                    <Input placeholder="اللون..." size="middle" />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item
+                    name="size"
+                    label={<Text style={{ color: '#475569' }}>المقاس (Size):</Text>}
+                  >
+                    <Input placeholder="المقاس..." size="middle" />
+                  </Form.Item>
+                </Col>
+              </Row>
+            )}
+
             <Row gutter={16}>
               <Col span={24}>
                 <Form.Item
                   name="barcode"
-                  label={<Text style={{ color: '#475569' }}>الباركود الدولي (Barcode):</Text>}
+                  label={<Text style={{ color: '#475569' }}>الباركود (Barcode):</Text>}
                 >
                   <Input prefix={<BarcodeOutlined />} placeholder="622XXXXXXXXXX" size="middle" />
                 </Form.Item>
