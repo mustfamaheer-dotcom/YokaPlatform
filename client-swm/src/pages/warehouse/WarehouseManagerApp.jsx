@@ -156,13 +156,6 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
     }
   }, [navigate]);
 
-  const handleNavigateToCategory = useCallback((catId) => {
-    const cat = categories.find((c) => c.id === catId);
-    if (cat && cat.children.length > 0) {
-      handleNavigate(cat.children[0].id);
-    }
-  }, [categories, handleNavigate]);
-
   // Build the 5 authorized functional categories
   const categories = useMemo(() => {
     const p = isAdminBypass ? {} : (permissions || {});
@@ -272,6 +265,13 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
       }
     ].filter((cat) => cat.children.length > 0);
   }, [permissions, isAdminBypass]);
+
+  const handleNavigateToCategory = useCallback((catId) => {
+    const cat = categories.find((c) => c.id === catId);
+    if (cat && cat.children.length > 0) {
+      handleNavigate(cat.children[0].id);
+    }
+  }, [categories, handleNavigate]);
 
   // Find active item metadata for breadcrumbs
   const activeMeta = useMemo(() => {
