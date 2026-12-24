@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { query } = require('../../shared/db');
 const { requireAuth, requireRole, requireBranchScope } = require('../../shared/authMiddleware');
+const redis = require('../../shared/redis');
 
 /**
  * GET /api/swm/admin-journals
@@ -48,6 +49,12 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
     const branchFilter = req.isCrossBranchAdmin
       ? (branch_id && branch_id !== 'all' ? parseInt(branch_id, 10) : null)
       : parseInt(req.scopedBranchId, 10);
+
+    const journalsCacheKey = `swm:cache:admin-journals:${branchFilter || 'all'}:${startDateVal}:${endDateVal}:${expense_category}`;
+    const cachedJournals = await redis.get(journalsCacheKey);
+    if (cachedJournals) {
+      return res.json(JSON.parse(cachedJournals));
+    }
 
     // ==========================================
     // 1. EXPENSES & PAYROLL ANALYSIS
@@ -581,7 +588,7 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
     const netProfit = grossProfit - operatingExpenses;
     const netMarginPct = totalSalesRevenue > 0 ? (netProfit / totalSalesRevenue) * 100 : 0;
 
-    return res.json({
+    const journalsPayload = {
       success: true,
       data: {
         filter: {
@@ -651,7 +658,9 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
           netMarginPct: Math.round(netMarginPct * 10) / 10
         }
       }
-    });
+    };
+    await redis.setex(journalsCacheKey, 30, JSON.stringify(journalsPayload));
+    return res.json(journalsPayload);
   } catch (err) {
     console.error('Admin Journals error:', err);
     return res.status(500).json({ success: false, message: err.message });
@@ -705,6 +714,8 @@ router.post('/expense', requireAuth, requireRole(['super_admin', 'admin', 'inven
       req.user.id,
       req.user.id
     ]);
+
+    await redis.delByPrefix('swm:cache:admin-journals:');
 
     return res.status(201).json({
       success: true,

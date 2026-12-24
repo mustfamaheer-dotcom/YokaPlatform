@@ -107,16 +107,22 @@ export default function InventoryPage({ currentUser }) {
   // Adjustments History (lazy-loaded on tab switch; removed unused counts API call)
   const [adjustments, setAdjustments] = useState([]);
   const vouchersLoadedRef = useRef(false);
+  const productsReqIdRef = useRef(0);
+  const lastFetchedQueryRef = useRef(null);
 
-  // Load Branch Products & Balances
+  // Load Branch Products & Balances (stale-response guarded + trims empty search)
   const loadBranchProducts = useCallback(async (searchOverride, forceRefresh = false) => {
+    const q = (typeof searchOverride === 'string' ? searchOverride : debouncedSearchTerm).trim();
+    const reqKey = `${branchId}::${q}`;
+    lastFetchedQueryRef.current = reqKey;
+    const reqId = ++productsReqIdRef.current;
     setLoading(true);
     try {
-      const q = typeof searchOverride === 'string' ? searchOverride : debouncedSearchTerm;
       const res = await api.get('/api/swm/stock-audit', {
-        params: { branch_id: branchId, search: q.trim() || undefined, limit: 100 },
+        params: { branch_id: branchId, search: q || undefined, limit: 100 },
         ...(forceRefresh ? { forceRefresh: true } : {})
       });
+      if (reqId !== productsReqIdRef.current) return;
       if (res.data.success && res.data.data) {
         const items = res.data.data.items || [];
         setProducts(items);
@@ -134,9 +140,12 @@ export default function InventoryPage({ currentUser }) {
         });
       }
     } catch (err) {
+      if (reqId !== productsReqIdRef.current) return;
       console.error('Failed to load inventory products:', err);
     } finally {
-      setLoading(false);
+      if (reqId === productsReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [branchId, debouncedSearchTerm]);
 
@@ -154,6 +163,8 @@ export default function InventoryPage({ currentUser }) {
 
   useEffect(() => {
     vouchersLoadedRef.current = false;
+    lastFetchedQueryRef.current = null;
+    setCountsMap({});
   }, [branchId]);
 
   useEffect(() => {
@@ -164,9 +175,10 @@ export default function InventoryPage({ currentUser }) {
   }, [branchId, activeTab, loadAdjustments]);
 
   useEffect(() => {
-    if (branchId) {
-      loadBranchProducts(debouncedSearchTerm, false);
-    }
+    if (!branchId) return;
+    const reqKey = `${branchId}::${debouncedSearchTerm.trim()}`;
+    if (lastFetchedQueryRef.current === reqKey) return;
+    loadBranchProducts(debouncedSearchTerm, false);
   }, [branchId, debouncedSearchTerm, loadBranchProducts]);
 
   // Update physical count for a product

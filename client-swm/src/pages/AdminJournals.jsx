@@ -163,6 +163,7 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
   // Print Report Modal State
   const [printModalOpen, setPrintModalOpen] = useState(false);
   const printAreaRef = useRef(null);
+  const journalsReqIdRef = useRef(0);
 
   // Fetch Branches
   const fetchBranches = async () => {
@@ -178,6 +179,7 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
 
   // Fetch Main Data
   const fetchData = async () => {
+    const reqId = ++journalsReqIdRef.current;
     setLoading(true);
     try {
       const startDateStr = dateRange[0] ? dateRange[0].format('YYYY-MM-DD') : undefined;
@@ -191,13 +193,17 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
       };
 
       const res = await api.get('/api/swm/admin-journals', { params });
+      if (reqId !== journalsReqIdRef.current) return;
       if (res.data.success) {
         setData(res.data.data || {});
       }
     } catch (err) {
+      if (reqId !== journalsReqIdRef.current) return;
       message.error(err.response?.data?.message || 'فشل في تحميل اليوميات الإدارية');
     } finally {
-      setLoading(false);
+      if (reqId === journalsReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 

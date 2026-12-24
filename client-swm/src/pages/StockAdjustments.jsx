@@ -1040,7 +1040,12 @@ export default function StockAdjustments({ currentUser, autoOpenCreate, onResetA
             dataSource={voucherItems}
             columns={drawerItemColumns}
             rowKey="key"
-            pagination={false}
+            pagination={{
+              defaultPageSize: 50,
+              pageSizeOptions: ['25', '50', '100', '200'],
+              showSizeChanger: true,
+              showTotal: (total) => `الإجمالي: ${total} صنف`
+            }}
             scroll={{ y: 380 }}
             locale={{ emptyText: 'لم تتم إضافة أية أصناف بعد. ابحث عن صنف لإضافته، أو انقر على "إضافة الأصناف المتاح منها رصيد"' }}
           />

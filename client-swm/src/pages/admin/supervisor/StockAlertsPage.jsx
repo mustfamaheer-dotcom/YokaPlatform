@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useDeferredValue } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useDeferredValue, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Card,
@@ -172,20 +172,27 @@ export default function StockAlertsPage({ currentUser }) {
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
+  const alertsReqIdRef = useRef(0);
+
   const fetchAlerts = useCallback(async (forceRefresh = false) => {
+    const reqId = ++alertsReqIdRef.current;
     setLoading(true);
     try {
       const res = await api.get('/api/swm/products/stock-alerts', {
         params: { branch_id: branchId },
         ...(forceRefresh ? { forceRefresh: true } : {})
       });
+      if (reqId !== alertsReqIdRef.current) return;
       if (res.data.success) {
         setAlertsData(res.data.data);
       }
     } catch (err) {
+      if (reqId !== alertsReqIdRef.current) return;
       console.error('Failed to load stock alerts:', err);
     } finally {
-      setLoading(false);
+      if (reqId === alertsReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [branchId]);
 

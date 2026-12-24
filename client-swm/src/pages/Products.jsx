@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Home as HomeIcon, Lightbulb, Folder, Sparkles } from 'lucide-react';
 import {
@@ -65,6 +65,7 @@ export default function Products({ currentUser, autoOpenCreate, onResetAction })
   const debouncedSearch = useDebounce(search, 280);
   const [selectedCategory, setSelectedCategory] = useState(undefined);
   const [pagination, setPagination] = useState({ current: 1, pageSize: 50, total: 0 });
+  const productsReqIdRef = useRef(0);
 
   // Review & Inspect Product Modal State
   const [productReviewModalVisible, setProductReviewModalVisible] = useState(false);
@@ -182,6 +183,7 @@ export default function Products({ currentUser, autoOpenCreate, onResetAction })
 
   // Fetch products
   const fetchProducts = async (page = 1, currentSearch = debouncedSearch, currentCat = selectedCategory) => {
+    const reqId = ++productsReqIdRef.current;
     setLoading(true);
     try {
       const params = {
@@ -192,6 +194,7 @@ export default function Products({ currentUser, autoOpenCreate, onResetAction })
       if (currentCat) params.category_id = currentCat;
 
       const res = await api.get('/api/swm/products', { params });
+      if (reqId !== productsReqIdRef.current) return;
       if (res.data.success) {
         setProducts(res.data.data);
         setPagination(prev => ({
@@ -201,9 +204,12 @@ export default function Products({ currentUser, autoOpenCreate, onResetAction })
         }));
       }
     } catch (err) {
+      if (reqId !== productsReqIdRef.current) return;
       message.error(err.response?.data?.message || 'فشل في تحميل قائمة المنتجات');
     } finally {
-      setLoading(false);
+      if (reqId === productsReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 

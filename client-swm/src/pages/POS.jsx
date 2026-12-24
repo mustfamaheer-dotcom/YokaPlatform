@@ -143,6 +143,8 @@ export default function POS({ currentUser }) {
   const [modalProducts, setModalProducts] = useState([]);
   const [modalLoading, setModalLoading] = useState(false);
   const modalSearchInputRef = useRef(null);
+  const modalSearchReqIdRef = useRef(0);
+  const skipNextModalFetchRef = useRef(false);
 
   // Refs for manual empty rows and quantity inputs
   const manualRowInputRefs = useRef({});
@@ -478,6 +480,7 @@ export default function POS({ currentUser }) {
 
   // Step 2: Pressing F1 opens the Product Search Modal
   const handleStep2OpenSearchModal = () => {
+    skipNextModalFetchRef.current = true;
     setSearchModalVisible(true);
     fetchModalProducts(modalSearchQuery, selectedCategory);
     setTimeout(() => {
@@ -487,21 +490,26 @@ export default function POS({ currentUser }) {
 
   // Fetch products inside F1 modal based on search query and category
   const fetchModalProducts = async (q = '', catId = 'all') => {
+    const reqId = ++modalSearchReqIdRef.current;
     setModalLoading(true);
     try {
-      const params = {};
+      const params = { limit: 200 };
       if (q && q.trim()) params.query = q.trim();
       if (catId && catId !== 'all') params.category_id = catId;
       if (sessionData?.register?.branch_id) params.branch_id = sessionData.register.branch_id;
 
       const res = await api.get('/api/swm/pos/search', { params });
+      if (reqId !== modalSearchReqIdRef.current) return;
       if (res.data.success) {
         setModalProducts(res.data.data || []);
       }
     } catch (err) {
+      if (reqId !== modalSearchReqIdRef.current) return;
       console.error('Fetch modal products error:', err);
     } finally {
-      setModalLoading(false);
+      if (reqId === modalSearchReqIdRef.current) {
+        setModalLoading(false);
+      }
     }
   };
 
@@ -516,9 +524,12 @@ export default function POS({ currentUser }) {
   };
 
   useEffect(() => {
-    if (searchModalVisible) {
-      fetchModalProducts(debouncedModalSearchQuery, selectedCategory);
+    if (!searchModalVisible) return;
+    if (skipNextModalFetchRef.current) {
+      skipNextModalFetchRef.current = false;
+      return;
     }
+    fetchModalProducts(debouncedModalSearchQuery, selectedCategory);
   }, [debouncedModalSearchQuery, selectedCategory, searchModalVisible]);
 
   // Product selected from F1 modal: automatically appended/populated into current row

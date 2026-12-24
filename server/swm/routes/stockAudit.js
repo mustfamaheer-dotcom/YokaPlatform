@@ -56,18 +56,41 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
       pIdx++;
     }
 
-    // Keyword search (leverages pg_trgm GIN indexes on product_name, product_code, barcode, variant_sku, v.barcode)
+    // Keyword search (GIN-friendly UNION pre-filter leverages pg_trgm indexes independently)
     if (search && search.trim()) {
-      whereClauses.push(`(
-        p.product_name ILIKE $${pIdx} OR
-        p.product_code ILIKE $${pIdx} OR
-        p.barcode ILIKE $${pIdx} OR
-        p.brand ILIKE $${pIdx} OR
-        v.variant_sku ILIKE $${pIdx} OR
-        v.barcode ILIKE $${pIdx}
-      )`);
-      params.push(`%${search.trim()}%`);
-      pIdx++;
+      const cleanSearch = search.trim();
+      if (/^\d{8,14}$/.test(cleanSearch)) {
+        whereClauses.push(`p.id IN (
+          SELECT p_ex.id FROM products p_ex WHERE p_ex.barcode = $${pIdx}
+          UNION
+          SELECT pv_ex.product_id FROM product_variants pv_ex WHERE pv_ex.barcode = $${pIdx}
+        )`);
+        whereClauses.push(`(p.barcode = $${pIdx} OR v.barcode = $${pIdx})`);
+        params.push(cleanSearch);
+        pIdx++;
+      } else {
+        whereClauses.push(`p.id IN (
+          SELECT p_m.id FROM products p_m
+          WHERE p_m.product_name ILIKE $${pIdx}
+             OR p_m.product_code ILIKE $${pIdx}
+             OR p_m.barcode ILIKE $${pIdx}
+             OR p_m.brand ILIKE $${pIdx}
+          UNION
+          SELECT pv_m.product_id FROM product_variants pv_m
+          WHERE pv_m.variant_sku ILIKE $${pIdx}
+             OR pv_m.barcode ILIKE $${pIdx}
+        )`);
+        whereClauses.push(`(
+          p.product_name ILIKE $${pIdx} OR
+          p.product_code ILIKE $${pIdx} OR
+          p.barcode ILIKE $${pIdx} OR
+          p.brand ILIKE $${pIdx} OR
+          v.variant_sku ILIKE $${pIdx} OR
+          v.barcode ILIKE $${pIdx}
+        )`);
+        params.push(`%${cleanSearch}%`);
+        pIdx++;
+      }
     }
 
     const baseCondition = `(v.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))`;
@@ -95,7 +118,15 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
       LEFT JOIN branches b ON b.id = ib.branch_id
     `;
 
-    // Aggregate KPIs + filtered count directly in PostgreSQL
+    const kpiFromJoinSql = `
+      FROM products p
+      LEFT JOIN product_variants v ON v.product_id = p.id AND (v.status = 'active' OR v.status IS NULL)
+      LEFT JOIN inventory_balances ib ON ib.product_id = p.id
+        AND (ib.variant_id = v.id OR (ib.variant_id IS NULL AND v.id IS NULL))
+        ${branchJoinSql}
+    `;
+
+    // Aggregate KPIs + filtered count directly in PostgreSQL (drops unused category & branch joins)
     const kpiSql = `
       SELECT
         COALESCE(SUM(COALESCE(ib.available_qty, 0)), 0) AS total_units,
@@ -104,7 +135,7 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
         COUNT(*) FILTER (WHERE COALESCE(ib.available_qty, 0) <= 0) AS out_of_stock_count,
         COUNT(*) FILTER (WHERE COALESCE(ib.available_qty, 0) > 0 AND COALESCE(ib.available_qty, 0) <= COALESCE(p.reorder_level, 5)) AS low_stock_count,
         COUNT(*) FILTER (WHERE TRUE ${statusWhereSql}) AS filtered_total
-      ${fromJoinSql}
+      ${kpiFromJoinSql}
       ${baseWhereSql}
     `;
 

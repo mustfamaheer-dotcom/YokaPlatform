@@ -150,6 +150,17 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
       : (watchedMasterColor ? [watchedMasterColor] : (editingMasterProduct?.color ? editingMasterProduct.color.split('/').map(c => c.trim()) : []))
   ), [masterVariantMode, masterSelectedMultiColors, watchedMasterColor, editingMasterProduct?.color]);
 
+  // O(1) category counts & added-item lookup maps for Main Warehouse F1 modal performance
+  const productCategoryCountsMap = useMemo(() => {
+    const map = new Map();
+    for (const p of productsList) {
+      if (p.category_id != null) {
+        map.set(p.category_id, (map.get(p.category_id) || 0) + 1);
+      }
+    }
+    return map;
+  }, [productsList]);
+
   // Inline Quick Add state inside Master Product Modal
   const [newCategoryInput, setNewCategoryInput] = useState('');
   const [creatingCategoryInline, setCreatingCategoryInline] = useState(false);
@@ -236,6 +247,20 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   const [f1SearchResults, setF1SearchResults] = useState([]);
   const [f1Loading, setF1Loading] = useState(false);
   const f1SearchInputRef = useRef(null);
+  const f1RequestIdRef = useRef(0);
+  const skipNextF1EffectRef = useRef(false);
+
+  const addedF1ProductIds = useMemo(() => {
+    const set = new Set();
+    const src = f1SearchTarget === 'invoice' ? items : standaloneItems;
+    for (const it of src) {
+      if (it.product_id != null) {
+        set.add(`${it.product_id}:${it.variant_id || 'any'}`);
+        set.add(`${it.product_id}:*`);
+      }
+    }
+    return set;
+  }, [f1SearchTarget, items, standaloneItems]);
 
   // POS Direct Barcode Station & Row Input Refs
   const [topBarcodeInput, setTopBarcodeInput] = useState('');
@@ -649,6 +674,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   // ==========================================
 
   const fetchF1ModalCatalog = async (q = '', catId = 'all') => {
+    const reqId = ++f1RequestIdRef.current;
     setF1Loading(true);
     try {
       const effectiveBranch = selectedBranch || defaultBranchId || 1;
@@ -657,17 +683,21 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
           query: q?.trim() || undefined,
           category_id: catId !== 'all' ? catId : undefined,
           branch_id: effectiveBranch,
-          limit: 1000
+          limit: 200
         }
       });
+      if (reqId !== f1RequestIdRef.current) return;
       if (res.data.success && Array.isArray(res.data.data)) {
         setF1SearchResults(res.data.data);
         setF1Loading(false);
         return;
       }
     } catch (err) {
+      if (reqId !== f1RequestIdRef.current) return;
       console.warn('POS search fallback:', err);
     }
+
+    if (reqId !== f1RequestIdRef.current) return;
 
     const qLower = (q || '').trim().toLowerCase();
     const exploded = [];
@@ -724,6 +754,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
     setF1TargetItemKey(itemKey);
     setF1SearchQuery(initialQuery);
     setF1CategoryFilter('all');
+    skipNextF1EffectRef.current = true;
     setF1ModalOpen(true);
     fetchF1ModalCatalog(initialQuery, 'all');
     setTimeout(() => {
@@ -737,9 +768,12 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   };
 
   useEffect(() => {
-    if (f1ModalOpen) {
-      fetchF1ModalCatalog(debouncedF1Search, f1CategoryFilter);
+    if (!f1ModalOpen) return;
+    if (skipNextF1EffectRef.current) {
+      skipNextF1EffectRef.current = false;
+      return;
     }
+    fetchF1ModalCatalog(debouncedF1Search, f1CategoryFilter);
   }, [debouncedF1Search, f1ModalOpen]);
 
   const handleF1SearchQueryChange = (val) => {
@@ -4011,7 +4045,12 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
                 size="small"
                 dataSource={linkedItems}
                 rowKey="purchase_item_id"
-                pagination={false}
+                pagination={{
+                  defaultPageSize: 25,
+                  pageSizeOptions: ['25', '50', '100'],
+                  showSizeChanger: true,
+                  showTotal: (total) => `إجمالي النتائج: ${total} صنف`
+                }}
                 columns={[
                   {
                     title: 'اسم الصنف والمواصفات',
@@ -5637,7 +5676,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
             </Button>
 
             {categoriesList.map((cat) => {
-              const count = productsList.filter((p) => p.category_id === cat.id).length;
+              const count = productCategoryCountsMap.get(cat.id) || 0;
               return (
                 <Button
                   key={cat.id}
@@ -5683,7 +5722,12 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
                 dataSource={f1SearchResults}
                 rowKey={(r) => `${r.product_id || r.id}-${r.variant_id || `${r.color || ''}-${r.size || ''}` || '0'}`}
                 loading={f1Loading}
-                pagination={false}
+                pagination={{
+                  defaultPageSize: 25,
+                  pageSizeOptions: ['25', '50', '100'],
+                  showSizeChanger: true,
+                  showTotal: (total) => `إجمالي النتائج: ${total} صنف`
+                }}
                 size="middle"
                 onRow={(record) => ({
                   onDoubleClick: () => handleSelectProductFromF1Modal(record),
@@ -5702,9 +5746,10 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
                     dataIndex: 'display_name',
                     key: 'display_name',
                     render: (name, r) => {
+                      const pid = r.product_id || r.id;
                       const isAlreadyAdded = f1SearchTarget === 'invoice'
-                        ? items.some(it => (it.product_id === r.product_id || it.product_id === r.id) && (!r.variant_id || it.variant_id === r.variant_id))
-                        : standaloneItems.some(it => (it.product_id === r.product_id || it.product_id === r.id));
+                        ? (r.variant_id ? addedF1ProductIds.has(`${pid}:${r.variant_id}`) : addedF1ProductIds.has(`${pid}:*`))
+                        : addedF1ProductIds.has(`${pid}:*`);
 
                       return (
                         <div>

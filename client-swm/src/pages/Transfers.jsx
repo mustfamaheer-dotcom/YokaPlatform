@@ -101,11 +101,13 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
   const [modalSearchQuery, setModalSearchQuery] = useState('');
   const debouncedModalSearchQuery = useDebounce(modalSearchQuery, 180);
   const [modalCategoryFilter, setModalCategoryFilter] = useState('all');
+  const [modalVisibleCount, setModalVisibleCount] = useState(80);
 
   // Input Refs for fast keyboard navigation
   const rowBarcodeRefs = useRef({});
   const rowQtyRefs = useRef({});
   const modalSearchInputRef = useRef(null);
+  const transfersReqIdRef = useRef(0);
 
   // Single Transfer Printable Modal
   const [selectedTransfer, setSelectedTransfer] = useState(null);
@@ -211,6 +213,7 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
 
   // Fetch transfers list
   const fetchTransfers = async (page = 1, currentSearch = debouncedFilterSearch, pageSizeOverride = transfersPagination.pageSize) => {
+    const reqId = ++transfersReqIdRef.current;
     setLoading(true);
     try {
       const searchVal = typeof currentSearch === 'string' ? currentSearch : debouncedFilterSearch;
@@ -223,6 +226,7 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
         limit: pageSizeOverride || 50
       };
       const res = await api.get('/api/swm/transfers', { params });
+      if (reqId !== transfersReqIdRef.current) return;
       if (res.data.success) {
         setTransfers(res.data.data || []);
         setTransfersPagination(prev => ({
@@ -233,9 +237,12 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
         }));
       }
     } catch (err) {
+      if (reqId !== transfersReqIdRef.current) return;
       message.error(err.response?.data?.message || 'فشل في تحميل أذون الصرف');
     } finally {
-      setLoading(false);
+      if (reqId === transfersReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -1178,10 +1185,35 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
     });
   }, [availableStock, debouncedModalSearchQuery, modalCategoryFilter]);
 
-  // Extract unique categories from current branch stock for quick filter pills (memoized)
-  const availableCategories = useMemo(() => {
-    return Array.from(new Set(availableStock.map((s) => s.category_name).filter(Boolean)));
+  // Extract unique categories & O(1) counts from current branch stock (memoized)
+  const { availableCategories, availableCategoryCountsMap } = useMemo(() => {
+    const counts = new Map();
+    for (const s of availableStock) {
+      if (s.category_name) {
+        counts.set(s.category_name, (counts.get(s.category_name) || 0) + 1);
+      }
+    }
+    return {
+      availableCategories: Array.from(counts.keys()),
+      availableCategoryCountsMap: counts
+    };
   }, [availableStock]);
+
+  // O(1) lookup set for items already added to current transfer voucher
+  const addedTransferKeys = useMemo(() => {
+    const set = new Set();
+    for (const it of transferItems) {
+      if (it.product_id != null) {
+        set.add(`${it.product_id}-${it.variant_id || '0'}`);
+      }
+    }
+    return set;
+  }, [transferItems]);
+
+  // Reset modal row cap whenever filters or modal visibility change
+  useEffect(() => {
+    setModalVisibleCount(80);
+  }, [debouncedModalSearchQuery, modalCategoryFilter, searchModalVisible]);
 
   // Transfers List Table Columns (memoized to prevent re-reconciling table rows on modal form edits)
   const columns = useMemo(() => [
@@ -1948,7 +1980,7 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
                   <Option value="all">كافة التصنيفات والأقسام ({availableStock.length})</Option>
                   {availableCategories.map((cat) => (
                     <Option key={cat} value={cat}>
-                      {cat} ({availableStock.filter((s) => s.category_name === cat).length})
+                      {cat} ({availableCategoryCountsMap.get(cat) || 0})
                     </Option>
                   ))}
                 </Select>
@@ -1971,14 +2003,13 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
                 </tr>
               </thead>
               <tbody>
-                {filteredModalProducts.map((p, pIdx) => {
-                  const isAlreadyAdded = transferItems.some(
-                    (it) => it.product_id === p.product_id && (it.variant_id || null) === (p.variant_id || null)
-                  );
+                {filteredModalProducts.slice(0, modalVisibleCount).map((p, pIdx) => {
+                  const rowKeyStr = `${p.product_id}-${p.variant_id || '0'}`;
+                  const isAlreadyAdded = addedTransferKeys.has(rowKeyStr);
 
                   return (
                     <tr
-                      key={`${p.product_id}-${p.variant_id || '0'}`}
+                      key={rowKeyStr}
                       style={{
                         borderBottom: '1px solid #f1f5f9',
                         backgroundColor: isAlreadyAdded ? '#f0fdf4' : pIdx % 2 === 0 ? '#ffffff' : '#f8fafc',
@@ -1992,6 +2023,8 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
                           <img
                             src={p.image_url}
                             alt=""
+                            loading="lazy"
+                            decoding="async"
                             style={{ width: 38, height: 38, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }}
                           />
                         ) : (
@@ -2053,6 +2086,20 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
                   );
                 })}
 
+                {filteredModalProducts.length > modalVisibleCount && (
+                  <tr>
+                    <td colSpan={7} style={{ padding: '14px', textAlign: 'center', background: '#f8fafc' }}>
+                      <Button
+                        type="primary"
+                        ghost
+                        onClick={() => setModalVisibleCount((c) => c + 80)}
+                      >
+                        عرض 80 صنف إضافي (المتبقي: {filteredModalProducts.length - modalVisibleCount} صنف)
+                      </Button>
+                    </td>
+                  </tr>
+                )}
+
                 {filteredModalProducts.length === 0 && (
                   <tr>
                     <td colSpan={7} style={{ padding: '36px 0', textAlign: 'center' }}>
@@ -2067,7 +2114,7 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
           {/* Footer inside F1 modal */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: '#64748b' }}>
             <span>
-              إجمالي النتائج المطابقة: <strong>{filteredModalProducts.length}</strong> صنف متوفر
+              عرض <strong>{Math.min(modalVisibleCount, filteredModalProducts.length)}</strong> من أصل <strong>{filteredModalProducts.length}</strong> صنف متوفر
             </span>
             <Button onClick={() => setSearchModalVisible(false)}>إغلاق [Esc]</Button>
           </div>

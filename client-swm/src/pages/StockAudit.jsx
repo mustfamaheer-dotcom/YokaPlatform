@@ -243,6 +243,8 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
   const [exportLoading, setExportLoading] = useState(false);
   const [exportAllItems, setExportAllItems] = useState([]);
   const printAreaRef = useRef(null);
+  const fetchReqIdRef = useRef(0);
+  const lastSearchSubmitRef = useRef(null);
 
   // Fetch Branches from GET /api/swm/branches
   const fetchBranches = async () => {
@@ -280,6 +282,7 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
     currentSearch = debouncedSearchKeyword,
     pageSizeOverride = pagination.pageSize
   ) => {
+    const reqId = ++fetchReqIdRef.current;
     setLoading(true);
     try {
       let mappedStatus = 'all';
@@ -302,6 +305,7 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
       };
 
       const res = await api.get('/api/swm/stock-audit', { params });
+      if (reqId !== fetchReqIdRef.current) return;
       if (res.data.success) {
         setItems(res.data.data?.items || []);
         setKpi(res.data.data?.kpi || {});
@@ -313,9 +317,14 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
         }));
       }
     } catch (err) {
-      message.error(err.response?.data?.message || 'فشل في تحميل كشف الجرد المجمع');
+      if (reqId !== fetchReqIdRef.current) return;
+      if (err?.name !== 'CanceledError') {
+        message.error(err.response?.data?.message || 'فشل في تحميل كشف الجرد المجمع');
+      }
     } finally {
-      setLoading(false);
+      if (reqId === fetchReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -327,6 +336,11 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
 
   // Re-fetch when category, tab, or debounced search changes
   useEffect(() => {
+    const key = `${selectedCategory}|${activeTab}|${selectedBranch}|${(debouncedSearchKeyword || '').trim()}`;
+    if (lastSearchSubmitRef.current === key) {
+      lastSearchSubmitRef.current = null;
+      return;
+    }
     fetchData(1, activeTab, selectedBranch, debouncedSearchKeyword);
   }, [selectedCategory, activeTab, debouncedSearchKeyword]);
 
@@ -350,6 +364,7 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
   // Handle Search Input Submit
   const handleSearchSubmit = (val) => {
     const q = typeof val === 'string' ? val : searchKeyword;
+    lastSearchSubmitRef.current = `${selectedCategory}|${activeTab}|${selectedBranch}|${(q || '').trim()}`;
     fetchData(1, activeTab, selectedBranch, q);
   };
 

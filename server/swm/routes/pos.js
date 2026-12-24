@@ -600,31 +600,18 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
       params.push(parseInt(category_id, 10));
     }
 
+    let cleanSearch = null;
     if (searchQuery && searchQuery.trim()) {
-      let clean = searchQuery.trim();
+      cleanSearch = searchQuery.trim();
       // Auto-deduplicate double-scanned barcode (e.g. 26-digit duplicated 13-digit EAN)
-      if (/^\d{26}$/.test(clean) && clean.slice(0, 13) === clean.slice(13)) {
-        clean = clean.slice(0, 13);
-      } else if (/^\d{24}$/.test(clean) && clean.slice(0, 12) === clean.slice(12)) {
-        clean = clean.slice(0, 12);
+      if (/^\d{26}$/.test(cleanSearch) && cleanSearch.slice(0, 13) === cleanSearch.slice(13)) {
+        cleanSearch = cleanSearch.slice(0, 13);
+      } else if (/^\d{24}$/.test(cleanSearch) && cleanSearch.slice(0, 12) === cleanSearch.slice(12)) {
+        cleanSearch = cleanSearch.slice(0, 12);
       }
-
-      whereClauses.push(`(
-        p.barcode = $${pIdx}
-        OR pv.barcode = $${pIdx}
-        OR pv.variant_sku = $${pIdx}
-        OR p.product_code ILIKE $${pIdx + 1}
-        OR p.product_name ILIKE $${pIdx + 1}
-        OR p.brand ILIKE $${pIdx + 1}
-        OR pv.variant_sku ILIKE $${pIdx + 1}
-        OR pv.color ILIKE $${pIdx + 1}
-        OR pv.size ILIKE $${pIdx + 1}
-      )`);
-      params.push(clean, `%${clean}%`);
-      pIdx += 2;
     }
 
-    const sql = `
+    const buildPosSearchSql = (activeWhereClauses) => `
       WITH matched AS (
         SELECT p.id AS product_id,
                p.product_code,
@@ -655,49 +642,108 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
         LEFT JOIN inventory_balances ib_base ON ib_base.product_id = p.id
                                             AND ib_base.variant_id IS NULL
                                             AND ib_base.branch_id = $1
-        WHERE ${whereClauses.join(' AND ')}
+        WHERE ${activeWhereClauses.join(' AND ')}
           AND (pv.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))
         ORDER BY p.id DESC, pv.id ASC
         LIMIT ${limitNum}
+      ),
+      unpriced_vars AS (
+        SELECT DISTINCT variant_id
+        FROM matched
+        WHERE (variant_selling_price IS NULL OR variant_selling_price <= 0)
+          AND variant_id IS NOT NULL
+      ),
+      unpriced_prods AS (
+        SELECT DISTINCT product_id
+        FROM matched
+        WHERE (variant_selling_price IS NULL OR variant_selling_price <= 0)
+      ),
+      vpp AS (
+        SELECT DISTINCT ON (pii.variant_id) pii.variant_id, pii.selling_price
+        FROM purchase_invoice_items pii
+        WHERE pii.variant_id IN (SELECT variant_id FROM unpriced_vars)
+          AND pii.selling_price > 0
+        ORDER BY pii.variant_id, pii.id DESC
+      ),
+      bpp AS (
+        SELECT DISTINCT ON (pii.product_id) pii.product_id, pii.selling_price
+        FROM purchase_invoice_items pii
+        WHERE pii.product_id IN (SELECT product_id FROM unpriced_prods)
+          AND pii.variant_id IS NULL
+          AND pii.selling_price > 0
+        ORDER BY pii.product_id, pii.id DESC
+      ),
+      app AS (
+        SELECT DISTINCT ON (pii.product_id) pii.product_id, pii.selling_price
+        FROM purchase_invoice_items pii
+        WHERE pii.product_id IN (SELECT product_id FROM unpriced_prods)
+          AND pii.selling_price > 0
+        ORDER BY pii.product_id, pii.id DESC
       )
       SELECT m.*,
              vpp.selling_price AS variant_purchase_selling_price,
-             bpp.selling_price AS base_purchase_selling_price,
+             CASE WHEN m.variant_id IS NULL THEN app.selling_price ELSE bpp.selling_price END AS base_purchase_selling_price,
              app.selling_price AS any_purchase_selling_price
       FROM matched m
-      LEFT JOIN LATERAL (
-        SELECT pii.selling_price
-        FROM purchase_invoice_items pii
-        WHERE (m.variant_selling_price IS NULL OR m.variant_selling_price <= 0)
-          AND m.variant_id IS NOT NULL
-          AND pii.variant_id = m.variant_id
-          AND pii.selling_price > 0
-        ORDER BY pii.id DESC LIMIT 1
-      ) vpp ON true
-      LEFT JOIN LATERAL (
-        SELECT pii.selling_price
-        FROM purchase_invoice_items pii
-        WHERE (m.variant_selling_price IS NULL OR m.variant_selling_price <= 0)
-          AND vpp.selling_price IS NULL
-          AND pii.product_id = m.product_id
-          AND (pii.variant_id IS NULL OR m.variant_id IS NULL)
-          AND pii.selling_price > 0
-        ORDER BY pii.id DESC LIMIT 1
-      ) bpp ON true
-      LEFT JOIN LATERAL (
-        SELECT pii.selling_price
-        FROM purchase_invoice_items pii
-        WHERE (m.variant_selling_price IS NULL OR m.variant_selling_price <= 0)
-          AND vpp.selling_price IS NULL
-          AND bpp.selling_price IS NULL
-          AND pii.product_id = m.product_id
-          AND pii.selling_price > 0
-        ORDER BY pii.id DESC LIMIT 1
-      ) app ON true
+      LEFT JOIN vpp ON vpp.variant_id = m.variant_id
+      LEFT JOIN bpp ON bpp.product_id = m.product_id
+      LEFT JOIN app ON app.product_id = m.product_id
       ORDER BY m.product_id DESC, m.variant_id ASC
     `;
 
-    const results = await query(sql, params);
+    let results = null;
+
+    // Exact numeric barcode fast-path (hits B-tree index in <1ms before any ILIKE scan)
+    if (cleanSearch && /^\d{8,14}$/.test(cleanSearch)) {
+      const exactClauses = [
+        ...whereClauses,
+        `p.id IN (
+          SELECT p_ex.id FROM products p_ex WHERE p_ex.barcode = $${pIdx}
+          UNION
+          SELECT pv_ex.product_id FROM product_variants pv_ex WHERE pv_ex.barcode = $${pIdx}
+        )`,
+        `(p.barcode = $${pIdx} OR pv.barcode = $${pIdx})`
+      ];
+      results = await query(buildPosSearchSql(exactClauses), [...params, cleanSearch]);
+    }
+
+    if (!results || results.length === 0) {
+      const searchClauses = [...whereClauses];
+      const searchParams = [...params];
+      if (cleanSearch) {
+        // GIN-friendly UNION pre-filter narrows products independently before joining variants,
+        // while outer predicate preserves exact variant-level match semantics.
+        searchClauses.push(`p.id IN (
+          SELECT p_m.id
+          FROM products p_m
+          WHERE p_m.barcode = $${pIdx}
+             OR p_m.product_code ILIKE $${pIdx + 1}
+             OR p_m.product_name ILIKE $${pIdx + 1}
+             OR p_m.brand ILIKE $${pIdx + 1}
+          UNION
+          SELECT pv_m.product_id
+          FROM product_variants pv_m
+          WHERE pv_m.barcode = $${pIdx}
+             OR pv_m.variant_sku = $${pIdx}
+             OR pv_m.variant_sku ILIKE $${pIdx + 1}
+             OR pv_m.color ILIKE $${pIdx + 1}
+             OR pv_m.size ILIKE $${pIdx + 1}
+        )`);
+        searchClauses.push(`(
+          p.barcode = $${pIdx}
+          OR pv.barcode = $${pIdx}
+          OR pv.variant_sku = $${pIdx}
+          OR p.product_code ILIKE $${pIdx + 1}
+          OR p.product_name ILIKE $${pIdx + 1}
+          OR p.brand ILIKE $${pIdx + 1}
+          OR pv.variant_sku ILIKE $${pIdx + 1}
+          OR pv.color ILIKE $${pIdx + 1}
+          OR pv.size ILIKE $${pIdx + 1}
+        )`);
+        searchParams.push(cleanSearch, `%${cleanSearch}%`);
+      }
+      results = await query(buildPosSearchSql(searchClauses), searchParams);
+    }
 
     const formatted = results.map(row => {
       const rawVarDirect = parseFloat(row.variant_selling_price);

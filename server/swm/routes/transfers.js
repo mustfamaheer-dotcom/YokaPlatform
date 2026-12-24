@@ -55,14 +55,29 @@ router.get('/branch-stock/:branchId', requireAuth, requireRole(['super_admin', '
       } else if (/^\d{24}$/.test(clean) && clean.slice(0, 12) === clean.slice(12)) {
         clean = clean.slice(0, 12);
       }
-      whereClauses.push(`(
-        p.product_name ILIKE $${pIdx}
-        OR p.product_code ILIKE $${pIdx}
-        OR p.barcode ILIKE $${pIdx}
-        OR pv.barcode ILIKE $${pIdx}
-        OR pv.variant_sku ILIKE $${pIdx}
-      )`);
-      params.push(`%${clean}%`);
+      if (/^\d{8,14}$/.test(clean)) {
+        whereClauses.push(`(p.barcode = $${pIdx} OR pv.barcode = $${pIdx})`);
+        params.push(clean);
+      } else {
+        whereClauses.push(`p.id IN (
+          SELECT p_m.id FROM products p_m
+          WHERE p_m.product_name ILIKE $${pIdx}
+             OR p_m.product_code ILIKE $${pIdx}
+             OR p_m.barcode ILIKE $${pIdx}
+          UNION
+          SELECT pv_m.product_id FROM product_variants pv_m
+          WHERE pv_m.barcode ILIKE $${pIdx}
+             OR pv_m.variant_sku ILIKE $${pIdx}
+        )`);
+        whereClauses.push(`(
+          p.product_name ILIKE $${pIdx}
+          OR p.product_code ILIKE $${pIdx}
+          OR p.barcode ILIKE $${pIdx}
+          OR pv.barcode ILIKE $${pIdx}
+          OR pv.variant_sku ILIKE $${pIdx}
+        )`);
+        params.push(`%${clean}%`);
+      }
       pIdx++;
     }
 

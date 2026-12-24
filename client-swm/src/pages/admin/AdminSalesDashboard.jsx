@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Row,
   Col,
@@ -180,7 +180,13 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
     }
   }, []);
 
+  const dashboardReqIdRef = useRef(0);
+
   const fetchSalesDashboard = useCallback(async (forceRefresh = false) => {
+    if (period === 'custom' && (!customRange || !customRange[0] || !customRange[1])) {
+      return;
+    }
+    const reqId = ++dashboardReqIdRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -197,16 +203,20 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
         params,
         ...(forceRefresh ? { forceRefresh: true } : {})
       });
+      if (reqId !== dashboardReqIdRef.current) return;
       if (res.data?.success) {
         setData(res.data.data);
       } else {
         setError(res.data?.message || 'فشل في تحميل مؤشرات المبيعات');
       }
     } catch (err) {
+      if (reqId !== dashboardReqIdRef.current) return;
       console.error('Fetch sales dashboard error:', err);
       setError(err.response?.data?.message || err.message || 'حدث خطأ أثناء جلب مؤشرات المبيعات');
     } finally {
-      setLoading(false);
+      if (reqId === dashboardReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [period, selectedBranch, customRange]);
 

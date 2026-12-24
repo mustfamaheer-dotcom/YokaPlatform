@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useDeferredValue, memo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useDeferredValue, useRef, memo } from 'react';
 import {
   Card,
   Row,
@@ -316,16 +316,16 @@ export default function ColorsAndSizes({ currentUser }) {
   const [matrixFilterType, setMatrixFilterType] = useState('all');
   const [matrixVariants, setMatrixVariants] = useState([]);
   const [loadingMatrix, setLoadingMatrix] = useState(false);
+  const matrixLoadedRef = useRef(false);
 
-  // Load all colors & sizes & stats
+  // Load colors & sizes (analytics is deferred until the Matrix tab is opened)
   const fetchAllAttributes = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
       const reqOpts = forceRefresh ? { forceRefresh: true } : undefined;
-      const [colorsRes, sizesRes, analyticsRes] = await Promise.all([
+      const [colorsRes, sizesRes] = await Promise.all([
         api.get('/api/swm/attributes', { params: { type: 'color' }, ...reqOpts }),
-        api.get('/api/swm/attributes', { params: { type: 'size' }, ...reqOpts }),
-        api.get('/api/swm/attributes/analytics', reqOpts).catch(() => ({ data: { success: false } }))
+        api.get('/api/swm/attributes', { params: { type: 'size' }, ...reqOpts })
       ]);
 
       if (colorsRes.data?.success) {
@@ -334,8 +334,8 @@ export default function ColorsAndSizes({ currentUser }) {
       if (sizesRes.data?.success) {
         setSizes(sizesRes.data.data || []);
       }
-      if (analyticsRes.data?.success) {
-        setAnalytics(analyticsRes.data.data || null);
+      if (forceRefresh) {
+        matrixLoadedRef.current = false;
       }
     } catch (err) {
       console.error('Failed to load warehouse attributes:', err);
@@ -349,15 +349,19 @@ export default function ColorsAndSizes({ currentUser }) {
     fetchAllAttributes(false);
   }, [fetchAllAttributes]);
 
-  // Load matrix samples on tab change
+  // Load matrix samples + analytics lazily when Matrix tab is opened
   const fetchMatrixData = useCallback(async (forceRefresh = false) => {
     setLoadingMatrix(true);
     try {
-      // Query recent products with variants to inspect attribute linkage
-      const res = await api.get('/api/swm/products', {
-        params: { limit: 50, page: 1 },
-        ...(forceRefresh ? { forceRefresh: true } : {})
-      });
+      const reqOpts = forceRefresh ? { forceRefresh: true } : undefined;
+      // Query recent products with variants + top attribute analytics in parallel
+      const [res, analyticsRes] = await Promise.all([
+        api.get('/api/swm/products', {
+          params: { limit: 50, page: 1 },
+          ...reqOpts
+        }),
+        api.get('/api/swm/attributes/analytics', reqOpts).catch(() => ({ data: { success: false } }))
+      ]);
       if (res.data?.success) {
         const prods = res.data.data?.products || [];
         const flattenedVariants = [];
@@ -375,6 +379,10 @@ export default function ColorsAndSizes({ currentUser }) {
           }
         });
         setMatrixVariants(flattenedVariants);
+        matrixLoadedRef.current = true;
+      }
+      if (analyticsRes.data?.success) {
+        setAnalytics(analyticsRes.data.data || null);
       }
     } catch (err) {
       console.error('Failed to load matrix variants:', err);
@@ -384,7 +392,7 @@ export default function ColorsAndSizes({ currentUser }) {
   }, []);
 
   useEffect(() => {
-    if (activeMainTab === 'matrix') {
+    if (activeMainTab === 'matrix' && !matrixLoadedRef.current) {
       fetchMatrixData(false);
     }
   }, [activeMainTab, fetchMatrixData]);

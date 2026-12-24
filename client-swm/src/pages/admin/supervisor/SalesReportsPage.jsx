@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useDeferredValue } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useDeferredValue, useRef } from 'react';
 import {
   Card,
   Row,
@@ -323,7 +323,10 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
     }
   }, []);
 
+  const dashboardReqIdRef = useRef(0);
+
   const fetchDashboardData = useCallback(async (forceRefresh = false) => {
+    const reqId = ++dashboardReqIdRef.current;
     setLoading(true);
     try {
       const params = { branch_id: selectedBranch, period };
@@ -336,15 +339,19 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
         params,
         ...(forceRefresh ? { forceRefresh: true } : {})
       });
+      if (reqId !== dashboardReqIdRef.current) return;
       if (res.data?.success) {
         setSalesData(res.data.data);
       }
     } catch (err) {
+      if (reqId !== dashboardReqIdRef.current) return;
       console.error('Failed to load sales dashboard:', err);
       const errMsg = err.response?.data?.message || 'تعذر تحميل بيانات تقرير المبيعات';
       message.error(errMsg);
     } finally {
-      setLoading(false);
+      if (reqId === dashboardReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [selectedBranch, period, dateRange]);
 

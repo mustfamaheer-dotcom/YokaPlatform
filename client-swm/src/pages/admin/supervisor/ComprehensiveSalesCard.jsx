@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Card,
   Row,
@@ -107,7 +107,10 @@ export default function ComprehensiveSalesCard({ branchId }) {
   const [dateRange, setDateRange] = useState([dayjs().startOf('month'), dayjs()]);
   const [salesData, setSalesData] = useState(null);
 
+  const dashboardReqIdRef = useRef(0);
+
   const fetchSalesDashboard = useCallback(async (forceRefresh = false) => {
+    const reqId = ++dashboardReqIdRef.current;
     setLoading(true);
     try {
       const params = { branch_id: branchId };
@@ -122,13 +125,17 @@ export default function ComprehensiveSalesCard({ branchId }) {
         params,
         ...(forceRefresh ? { forceRefresh: true } : {})
       });
+      if (reqId !== dashboardReqIdRef.current) return;
       if (res.data.success) {
         setSalesData(res.data.data);
       }
     } catch (err) {
+      if (reqId !== dashboardReqIdRef.current) return;
       console.error('Failed to load sales dashboard:', err);
     } finally {
-      setLoading(false);
+      if (reqId === dashboardReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [branchId, period, dateRange]);
 

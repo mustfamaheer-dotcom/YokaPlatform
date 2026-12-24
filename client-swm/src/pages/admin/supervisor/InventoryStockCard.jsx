@@ -120,23 +120,30 @@ export default function InventoryStockCard({ branchId, currentUser }) {
 
   const sessionsLoadedRef = useRef(false);
   const adjustmentsLoadedRef = useRef(false);
+  const balancesReqIdRef = useRef(0);
 
-  // Load Inventory Balances
+  // Load Inventory Balances (stale-response guarded + trims empty search)
   const loadBalances = useCallback(async (forceRefresh = false) => {
+    const reqId = ++balancesReqIdRef.current;
     setLoading(true);
     try {
+      const q = searchTerm.trim();
       const res = await api.get('/api/swm/stock-audit', {
-        params: { branch_id: branchId, search: searchTerm, limit: 100 },
+        params: { branch_id: branchId, search: q || undefined, limit: 100 },
         ...(forceRefresh ? { forceRefresh: true } : {})
       });
+      if (reqId !== balancesReqIdRef.current) return;
       if (res.data.success && res.data.data) {
         setInventoryItems(res.data.data.items || []);
         setStockKpi(res.data.data.kpi || {});
       }
     } catch (err) {
+      if (reqId !== balancesReqIdRef.current) return;
       console.error('Failed to load balances:', err);
     } finally {
-      setLoading(false);
+      if (reqId === balancesReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [branchId, searchTerm]);
 
