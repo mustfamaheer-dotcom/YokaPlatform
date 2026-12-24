@@ -1,9 +1,9 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { Spin, App as AntApp } from 'antd';
-import api from './api';
-import { requestNotificationPermission, onForegroundMessage } from './utils/pushNotifications';
-import NotificationPermissionPrompt from './components/NotificationPermissionPrompt';
+import api, { clearApiCache } from './api';
+
+const NotificationPermissionPrompt = lazy(() => import('./components/NotificationPermissionPrompt'));
 
 const Login = lazy(() => import('./pages/Login'));
 const SellerApp = lazy(() => import('./pages/pos/SellerApp'));
@@ -40,22 +40,21 @@ function ProtectedRoute({ currentUser, allowedRoles, requiredBranchType, childre
   const { message } = AntApp.useApp();
   const location = useLocation();
 
-  if (!currentUser) {
-    return <Navigate to="/login" replace />;
-  }
-
   const isEcom = isEcomWarehouseUser(currentUser);
-  const isAdmin = ['admin', 'super_admin'].includes(currentUser.role);
-  const isSupervisor = currentUser.role === 'supervisor' || currentUser.isSupervisor === true;
-  const isSalesperson = currentUser.role === 'salesperson' || currentUser.role === 'branch_account';
-  const isAllowed = allowedRoles.includes(currentUser.role) || (isSalesperson && allowedRoles.includes('salesperson')) || (isSupervisor && allowedRoles.includes('supervisor')) || (isAdmin && allowedRoles.includes('admin'));
+  const isAdmin = currentUser ? ['admin', 'super_admin'].includes(currentUser.role) : false;
+  const isSupervisor = currentUser ? (currentUser.role === 'supervisor' || currentUser.isSupervisor === true) : false;
+  const isSalesperson = currentUser ? (currentUser.role === 'salesperson' || currentUser.role === 'branch_account') : false;
+  const isAllowed = currentUser
+    ? (allowedRoles.includes(currentUser.role) || (isSalesperson && allowedRoles.includes('salesperson')) || (isSupervisor && allowedRoles.includes('supervisor')) || (isAdmin && allowedRoles.includes('admin')))
+    : false;
 
-  const shouldBounceEcom = isEcom && !isAdmin && (location.pathname === '/pos' || location.pathname.startsWith('/supervisor'));
-  const shouldBounceReqEcom = requiredBranchType === 'ecom_warehouse' && !isEcom && !isAdmin;
-  const shouldBounceWarehouse = currentUser.role === 'warehouse_manager' && !isAllowed;
-  const shouldBounceNotAllowed = !isAllowed && !shouldBounceWarehouse;
+  const shouldBounceEcom = Boolean(currentUser) && isEcom && !isAdmin && (location.pathname === '/pos' || location.pathname.startsWith('/supervisor'));
+  const shouldBounceReqEcom = Boolean(currentUser) && requiredBranchType === 'ecom_warehouse' && !isEcom && !isAdmin;
+  const shouldBounceWarehouse = Boolean(currentUser) && currentUser.role === 'warehouse_manager' && !isAllowed;
+  const shouldBounceNotAllowed = Boolean(currentUser) && !isAllowed && !shouldBounceWarehouse;
 
   useEffect(() => {
+    if (!currentUser) return;
     if (shouldBounceEcom) {
       message.info('تم توجيهك إلى بوابة مستودع المتجر الإلكتروني المخصصة لفرعك.');
     } else if (shouldBounceReqEcom) {
@@ -65,7 +64,11 @@ function ProtectedRoute({ currentUser, allowedRoles, requiredBranchType, childre
     } else if (shouldBounceNotAllowed) {
       message.warning('غير مصرح لك بالوصول إلى هذه الصفحة. تم توجيهك إلى شاشتك المخصصة.');
     }
-  }, [shouldBounceEcom, shouldBounceReqEcom, shouldBounceWarehouse, shouldBounceNotAllowed]);
+  }, [Boolean(currentUser), shouldBounceEcom, shouldBounceReqEcom, shouldBounceWarehouse, shouldBounceNotAllowed]);
+
+  if (!currentUser) {
+    return <Navigate to="/login" replace />;
+  }
 
   if (shouldBounceEcom) {
     return <Navigate to="/ecom" replace />;
@@ -150,15 +153,18 @@ export default function App() {
             }
           } catch (authErr) {
             if (authErr.response?.status === 401 || authErr.response?.status === 403) {
+              clearApiCache();
               localStorage.clear();
               if (isMounted) setCurrentUser(null);
             }
           }
         } catch (e) {
+          clearApiCache();
           localStorage.clear();
           if (isMounted) setCurrentUser(null);
         }
       } else {
+        clearApiCache();
         localStorage.clear();
         if (isMounted) setCurrentUser(null);
       }
@@ -188,59 +194,75 @@ export default function App() {
   }, []);
 
   const handleLoginSuccess = (user) => {
+    clearApiCache();
     setCurrentUser(user);
   };
 
-  // Push Notifications Setup for System Owner & Admins
+  // Push Notifications Setup for System Owner & Admins (lazily loaded to keep initial bundle lean)
+  const isPrivileged = ['super_admin', 'admin'].includes(currentUser?.role) || Boolean(currentUser?.isMainWarehouse);
   useEffect(() => {
-    const isPrivileged = ['super_admin', 'admin'].includes(currentUser?.role) || currentUser?.isMainWarehouse;
-    if (isPrivileged) {
-      const toCleanRoute = (url) => {
-        if (!url) return '/dashboard';
-        return url.replace(/^https?:\/\/[^\/]+/, '').replace(/^\/swm-admin/, '') || '/dashboard';
-      };
+    if (!isPrivileged) return;
+    let active = true;
+    let unsubscribe = null;
 
-      const unsubscribe = onForegroundMessage((payload) => {
-        const title = payload.notification?.title || payload.data?.title || 'إشعار فوري جديد';
-        const description = payload.notification?.body || payload.data?.body || '';
-        const targetUrl = payload.data?.actionUrl || '/dashboard';
-        const cleanRoute = toCleanRoute(targetUrl);
+    const toCleanRoute = (url) => {
+      if (!url) return '/dashboard';
+      return url.replace(/^https?:\/\/[^\/]+/, '').replace(/^\/swm-admin/, '') || '/dashboard';
+    };
 
-        notification.open({
-          message: <span style={{ fontWeight: 800, color: '#C8A45C' }}>{title}</span>,
-          description: (
-            <div style={{ cursor: 'pointer' }} onClick={() => navigate(cleanRoute)}>
-              <div>{description}</div>
-              <div style={{ marginTop: 4, fontSize: 11, color: '#0284c7', textDecoration: 'underline' }}>
-                انقر هنا لعرض كافة تفاصيل العملية
+    import('./utils/pushNotifications')
+      .then(({ onForegroundMessage }) => {
+        if (!active) return;
+        return onForegroundMessage((payload) => {
+          const title = payload.notification?.title || payload.data?.title || 'إشعار فوري جديد';
+          const description = payload.notification?.body || payload.data?.body || '';
+          const targetUrl = payload.data?.actionUrl || '/dashboard';
+          const cleanRoute = toCleanRoute(targetUrl);
+
+          notification.open({
+            message: <span style={{ fontWeight: 800, color: '#C8A45C' }}>{title}</span>,
+            description: (
+              <div style={{ cursor: 'pointer' }} onClick={() => navigate(cleanRoute)}>
+                <div>{description}</div>
+                <div style={{ marginTop: 4, fontSize: 11, color: '#0284c7', textDecoration: 'underline' }}>
+                  انقر هنا لعرض كافة تفاصيل العملية
+                </div>
               </div>
-            </div>
-          ),
-          placement: 'bottomLeft',
-          duration: 8,
-          onClick: () => navigate(cleanRoute)
+            ),
+            placement: 'bottomLeft',
+            duration: 8,
+            onClick: () => navigate(cleanRoute)
+          });
         });
-      });
-
-      const handleSwMessage = (event) => {
-        if (event.data?.type === 'NOTIFICATION_CLICK' && event.data?.actionUrl) {
-          const cleanRoute = toCleanRoute(event.data.actionUrl);
-          navigate(cleanRoute);
+      })
+      .then((unsub) => {
+        if (!active) {
+          if (typeof unsub === 'function') unsub();
+        } else {
+          unsubscribe = unsub;
         }
-      };
+      })
+      .catch(() => {});
 
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    const handleSwMessage = (event) => {
+      if (event.data?.type === 'NOTIFICATION_CLICK' && event.data?.actionUrl) {
+        const cleanRoute = toCleanRoute(event.data.actionUrl);
+        navigate(cleanRoute);
       }
+    };
 
-      return () => {
-        if (typeof unsubscribe === 'function') unsubscribe();
-        if ('serviceWorker' in navigator) {
-          navigator.serviceWorker.removeEventListener('message', handleSwMessage);
-        }
-      };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
     }
-  }, [currentUser]);
+
+    return () => {
+      active = false;
+      if (typeof unsubscribe === 'function') unsubscribe();
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [isPrivileged]);
 
   const handleLogout = async () => {
     try {
@@ -251,6 +273,7 @@ export default function App() {
     } catch (e) {
       // ignore
     } finally {
+      clearApiCache();
       localStorage.clear();
       setCurrentUser(null);
       navigate('/login', { replace: true });
@@ -277,7 +300,11 @@ export default function App() {
 
   return (
     <>
-      <NotificationPermissionPrompt currentUser={currentUser} />
+      {isPrivileged && (
+        <Suspense fallback={null}>
+          <NotificationPermissionPrompt currentUser={currentUser} />
+        </Suspense>
+      )}
       <Suspense fallback={PageLoader}>
       <Routes>
       {/* Public Login Route */}
@@ -305,6 +332,7 @@ export default function App() {
               currentUser={currentUser}
               onLogout={handleLogout}
               onSupervisorUnlock={(elevatedUser) => {
+                clearApiCache();
                 setCurrentUser(elevatedUser);
               }}
             />
@@ -323,6 +351,7 @@ export default function App() {
               currentUser={currentUser}
               onLogout={handleLogout}
               onSupervisorUnlock={(elevatedUser) => {
+                clearApiCache();
                 setCurrentUser(elevatedUser);
               }}
             />
@@ -353,6 +382,7 @@ export default function App() {
               }}
               onLogout={handleLogout}
               onSupervisorUnlock={(elevatedUser) => {
+                clearApiCache();
                 setCurrentUser(elevatedUser);
               }}
             />

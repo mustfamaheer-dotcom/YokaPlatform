@@ -528,8 +528,8 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
     }));
   }, [items, isConsolidatedMode]);
 
-  // Table Columns Definition
-  const columns = [
+  // Table Columns Definition (memoized to prevent re-reconciling table rows on modal form edits)
+  const columns = useMemo(() => [
     {
       title: 'كود الصنف / الباركود',
       key: 'code',
@@ -873,7 +873,7 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
         </Space>
       )
     }
-  ];
+  ], [items, modifiedRows, selectedBranch, branchesList, currentUser, viewMode]);
 
   return (
     <div style={{ padding: '4px' }}>

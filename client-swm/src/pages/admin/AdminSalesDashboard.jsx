@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Row,
   Col,
@@ -50,10 +50,102 @@ const { Title, Text, Paragraph } = Typography;
 const { Option } = Select;
 const { RangePicker } = DatePicker;
 
+// Safe number formatter helper hoisted outside component
+const formatCurrency = (val, opts = {}) => {
+  const num = typeof val === 'number' && !isNaN(val) ? val : Number(val) || 0;
+  return num.toLocaleString('ar-EG', opts);
+};
+
+const BRANCH_PERF_COLUMNS = [
+  {
+    title: 'الفرع',
+    dataIndex: 'branch_name',
+    key: 'branch_name',
+    render: (name) => <Text strong>{name}</Text>
+  },
+  {
+    title: 'المبيعات',
+    dataIndex: 'gross_sales',
+    key: 'gross_sales',
+    render: (val) => (
+      <Text strong style={{ color: '#059669' }}>
+        {formatCurrency(val)} ج.م
+      </Text>
+    )
+  },
+  {
+    title: 'المرتجعات',
+    dataIndex: 'returns',
+    key: 'returns',
+    render: (val) => (
+      <Text style={{ color: '#dc2626' }}>
+        {formatCurrency(val)} ج.م
+      </Text>
+    )
+  }
+];
+
+const TOP_CUSTOMER_COLUMNS = [
+  {
+    title: 'العميل',
+    dataIndex: 'name',
+    key: 'name',
+    render: (n) => <Text strong>{n || 'عميل نقدي'}</Text>
+  },
+  {
+    title: 'رقم الهاتف',
+    dataIndex: 'phone',
+    key: 'phone',
+    render: (p) => <Text code>{p || '-'}</Text>
+  },
+  {
+    title: 'عدد الفواتير',
+    dataIndex: 'invoices_count',
+    key: 'invoices_count'
+  },
+  {
+    title: 'إجمالي المشتريات',
+    dataIndex: 'total_spent',
+    key: 'total_spent',
+    render: (amt) => (
+      <Text strong style={{ color: '#2563eb' }}>
+        {formatCurrency(amt)} ج.م
+      </Text>
+    )
+  }
+];
+
+const TOP_SELLER_COLUMNS = [
+  {
+    title: 'البائع',
+    dataIndex: 'salesperson_name',
+    key: 'salesperson_name',
+    render: (n) => <Text strong>{n}</Text>
+  },
+  {
+    title: 'عدد العمليات',
+    dataIndex: 'invoices_count',
+    key: 'invoices_count'
+  },
+  {
+    title: 'إجمالي الإيراد المحقق',
+    dataIndex: 'total_sales',
+    key: 'total_sales',
+    render: (amt) => (
+      <Text strong style={{ color: '#7c3aed' }}>
+        {formatCurrency(amt)} ج.م
+      </Text>
+    )
+  }
+];
+
+const topCustomerRowKey = (row) => `${row.phone || 'client'}-${row.name || row.invoices_count || ''}`;
+
 export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNavigate, initialTab }) {
-  const storedUser = (() => {
+  const storedUser = useMemo(() => {
+    if (propCurrentUser) return null;
     try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch (e) { return {}; }
-  })();
+  }, [propCurrentUser]);
   const currentUser = propCurrentUser || storedUser;
   const userBranchId = currentUser?.branch_id || currentUser?.branchId || 1;
   const isSuperAdmin = currentUser?.role === 'super_admin';
@@ -77,13 +169,7 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
   // Branches list for dropdown
   const [branchesList, setBranchesList] = useState([]);
 
-  // Safe number formatter helper to guarantee no uncaught TypeError
-  const formatCurrency = (val, opts = {}) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : Number(val) || 0;
-    return num.toLocaleString('ar-EG', opts);
-  };
-
-  const fetchBranches = async () => {
+  const fetchBranches = useCallback(async () => {
     try {
       const res = await api.get('/api/swm/branches');
       if (res.data?.success) {
@@ -92,9 +178,9 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
     } catch (e) {
       console.error('Fetch branches error:', e);
     }
-  };
+  }, []);
 
-  const fetchSalesDashboard = async () => {
+  const fetchSalesDashboard = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
@@ -107,7 +193,10 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
         params.endDate = customRange[1].format('YYYY-MM-DD');
       }
 
-      const res = await api.get('/api/swm/analytics/sales-dashboard', { params });
+      const res = await api.get('/api/swm/analytics/sales-dashboard', {
+        params,
+        ...(forceRefresh ? { forceRefresh: true } : {})
+      });
       if (res.data?.success) {
         setData(res.data.data);
       } else {
@@ -119,15 +208,15 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
     } finally {
       setLoading(false);
     }
-  };
+  }, [period, selectedBranch, customRange]);
 
   useEffect(() => {
     fetchBranches();
-  }, []);
+  }, [fetchBranches]);
 
   useEffect(() => {
-    fetchSalesDashboard();
-  }, [period, selectedBranch, customRange]);
+    fetchSalesDashboard(false);
+  }, [fetchSalesDashboard]);
 
   const salesMetrics = data?.sales_metrics || {
     gross_sales: 0,
@@ -174,8 +263,17 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
   const topCustomers = data?.graphical_analytics?.customer_analytics?.top_customers || [];
   const topSellers = data?.graphical_analytics?.customer_analytics?.top_sellers || [];
 
+  const branchesMap = useMemo(() => {
+    const map = new Map();
+    for (const b of branchesList) map.set(Number(b.id), b.branch_name);
+    return map;
+  }, [branchesList]);
+
   // Max value in trends for visual progress bar scale
-  const maxTrendSales = Math.max(...trends.map((t) => t.gross_sales || 0), 1);
+  const maxTrendSales = useMemo(
+    () => Math.max(...trends.map((t) => t.gross_sales || 0), 1),
+    [trends]
+  );
 
   return (
     <div style={{ maxWidth: 1400, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -249,7 +347,7 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
             >
               <Store size={14} />
               <span>
-                {branchesList.find((b) => b.id === Number(selectedBranch))?.branch_name ||
+                {branchesMap.get(Number(selectedBranch)) ||
                   currentUser?.branch_name ||
                   currentUser?.branchName ||
                   'الفرع الحالي'}
@@ -279,7 +377,7 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
 
           <Button
             icon={<RefreshCw size={15} style={{ marginLeft: 4 }} />}
-            onClick={fetchSalesDashboard}
+            onClick={() => fetchSalesDashboard(true)}
             loading={loading}
             style={{ borderRadius: 8 }}
           >
@@ -301,7 +399,7 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
             type="warning"
             showIcon
             action={
-              <Button size="small" type="primary" onClick={fetchSalesDashboard}>
+              <Button size="small" type="primary" onClick={() => fetchSalesDashboard(true)}>
                 إعادة المحاولة
               </Button>
             }
@@ -715,36 +813,9 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
                 <Table
                   dataSource={branchPerf}
                   rowKey="branch_id"
-                  pagination={false}
+                  pagination={branchPerf.length > 20 ? { pageSize: 15 } : false}
                   size="small"
-                  columns={[
-                    {
-                      title: 'الفرع',
-                      dataIndex: 'branch_name',
-                      key: 'branch_name',
-                      render: (name) => <Text strong>{name}</Text>
-                    },
-                    {
-                      title: 'المبيعات',
-                      dataIndex: 'gross_sales',
-                      key: 'gross_sales',
-                      render: (val) => (
-                        <Text strong style={{ color: '#059669' }}>
-                          {formatCurrency(val)} ج.م
-                        </Text>
-                      )
-                    },
-                    {
-                      title: 'المرتجعات',
-                      dataIndex: 'returns',
-                      key: 'returns',
-                      render: (val) => (
-                        <Text style={{ color: '#dc2626' }}>
-                          {formatCurrency(val)} ج.م
-                        </Text>
-                      )
-                    }
-                  ]}
+                  columns={BRANCH_PERF_COLUMNS}
                 />
               </Card>
             </Col>
@@ -767,38 +838,10 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
               >
                 <Table
                   dataSource={topCustomers}
-                  rowKey={(row) => `${row.phone || 'client'}-${row.name || row.invoices_count || ''}`}
+                  rowKey={topCustomerRowKey}
                   pagination={{ pageSize: 5 }}
                   size="small"
-                  columns={[
-                    {
-                      title: 'العميل',
-                      dataIndex: 'name',
-                      key: 'name',
-                      render: (n) => <Text strong>{n || 'عميل نقدي'}</Text>
-                    },
-                    {
-                      title: 'رقم الهاتف',
-                      dataIndex: 'phone',
-                      key: 'phone',
-                      render: (p) => <Text code>{p || '-'}</Text>
-                    },
-                    {
-                      title: 'عدد الفواتير',
-                      dataIndex: 'invoices_count',
-                      key: 'invoices_count'
-                    },
-                    {
-                      title: 'إجمالي المشتريات',
-                      dataIndex: 'total_spent',
-                      key: 'total_spent',
-                      render: (amt) => (
-                        <Text strong style={{ color: '#2563eb' }}>
-                          {formatCurrency(amt)} ج.م
-                        </Text>
-                      )
-                    }
-                  ]}
+                  columns={TOP_CUSTOMER_COLUMNS}
                 />
               </Card>
             </Col>
@@ -819,29 +862,7 @@ export default function AdminSalesDashboard({ currentUser: propCurrentUser, onNa
                   rowKey="salesperson_id"
                   pagination={{ pageSize: 5 }}
                   size="small"
-                  columns={[
-                    {
-                      title: 'البائع',
-                      dataIndex: 'salesperson_name',
-                      key: 'salesperson_name',
-                      render: (n) => <Text strong>{n}</Text>
-                    },
-                    {
-                      title: 'عدد العمليات',
-                      dataIndex: 'invoices_count',
-                      key: 'invoices_count'
-                    },
-                    {
-                      title: 'إجمالي الإيراد المحقق',
-                      dataIndex: 'total_sales',
-                      key: 'total_sales',
-                      render: (amt) => (
-                        <Text strong style={{ color: '#7c3aed' }}>
-                          {formatCurrency(amt)} ج.م
-                        </Text>
-                      )
-                    }
-                  ]}
+                  columns={TOP_SELLER_COLUMNS}
                 />
               </Card>
             </Col>

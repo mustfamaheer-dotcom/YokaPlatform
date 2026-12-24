@@ -1,35 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Badge, Button, Input, Space, Grid } from 'antd';
+import { Badge, Button, Input, Grid } from 'antd';
 import {
   ShoppingCartOutlined,
   SearchOutlined,
-  FireOutlined,
-  ShopOutlined
+  FireOutlined
 } from '@ant-design/icons';
 import { Flame } from 'lucide-react';
 import yokaLogo from '../assets/yokaStoreTransparent.png';
-import api from '../api';
 
 const { useBreakpoint } = Grid;
 
-export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) {
+function Navbar({ cartCount, onOpenCart, cartBounce, settings }) {
   const [searchVal, setSearchVal] = useState('');
-  const [storeSettings, setStoreSettings] = useState(settings || null);
   const navigate = useNavigate();
   const location = useLocation();
   const screens = useBreakpoint();
 
-  useEffect(() => {
-    if (settings) {
-      setStoreSettings(settings);
-    }
-  }, [settings]);
-
   const isMobile = screens.xs || (screens.sm === false && screens.md === false);
   const isTablet = screens.md && !screens.lg;
 
-  const handleSearchSubmit = (e) => {
+  const handleSearchSubmit = useCallback((e) => {
     if (e?.key === 'Enter' || e?.type === 'click' || !e) {
       if (searchVal.trim()) {
         navigate(`/catalog?search=${encodeURIComponent(searchVal.trim())}`);
@@ -37,11 +28,11 @@ export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) 
         navigate('/catalog');
       }
     }
-  };
+  }, [navigate, searchVal]);
 
-  const isOfferActive = storeSettings?.hero_offer_enabled !== 'false';
-  const offerText = storeSettings?.hero_offer_text || 'احصل على خصم يصل إلى 50%';
-  const offerLink = storeSettings?.hero_offer_link || '/catalog';
+  const isOfferActive = settings?.hero_offer_enabled !== 'false';
+  const offerText = settings?.hero_offer_text || 'احصل على خصم يصل إلى 50%';
+  const offerLink = settings?.hero_offer_link || '/catalog';
 
   const isHome = location.pathname === '/';
   const isCatalog = location.pathname === '/catalog' && !location.search.includes('sort=popular');
@@ -102,7 +93,7 @@ export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) 
                   color: isHome ? '#0F172A' : '#475569',
                   backgroundColor: isHome ? 'rgba(200, 164, 92, 0.16)' : 'transparent',
                   textDecoration: 'none',
-                  transition: 'all 0.2s ease'
+                  transition: 'color 0.2s ease, background-color 0.2s ease'
                 }}
               >
                 الرئيسية
@@ -118,7 +109,7 @@ export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) 
                   color: isCatalog ? '#0F172A' : '#475569',
                   backgroundColor: isCatalog ? 'rgba(200, 164, 92, 0.16)' : 'transparent',
                   textDecoration: 'none',
-                  transition: 'all 0.2s ease'
+                  transition: 'color 0.2s ease, background-color 0.2s ease'
                 }}
               >
                 جميع المنتجات
@@ -137,7 +128,7 @@ export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) 
                   alignItems: 'center',
                   gap: 4,
                   textDecoration: 'none',
-                  transition: 'all 0.2s ease'
+                  transition: 'color 0.2s ease, background-color 0.2s ease'
                 }}
               >
                 <FireOutlined style={{ color: '#C8A45C', fontSize: 13 }} />
@@ -154,7 +145,7 @@ export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) 
                   color: isBranches ? '#0F172A' : '#475569',
                   backgroundColor: isBranches ? 'rgba(200, 164, 92, 0.16)' : 'transparent',
                   textDecoration: 'none',
-                  transition: 'all 0.2s ease'
+                  transition: 'color 0.2s ease, background-color 0.2s ease'
                 }}
               >
                 فروعنا
@@ -170,7 +161,7 @@ export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) 
                   color: isContact ? '#0F172A' : '#475569',
                   backgroundColor: isContact ? 'rgba(200, 164, 92, 0.16)' : 'transparent',
                   textDecoration: 'none',
-                  transition: 'all 0.2s ease'
+                  transition: 'color 0.2s ease, background-color 0.2s ease'
                 }}
               >
                 تواصل معنا
@@ -296,3 +287,5 @@ export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) 
     </header>
   );
 }
+
+export default React.memo(Navbar);

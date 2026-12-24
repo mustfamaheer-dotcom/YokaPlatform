@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useDeferredValue } from 'react';
 import {
   Card,
   Row,
@@ -16,7 +16,8 @@ import {
   Segmented,
   Progress,
   Select,
-  Input
+  Input,
+  Grid
 } from 'antd';
 import { antMessage as message } from '../../../utils/antAppBridge';
 import {
@@ -96,12 +97,182 @@ const PAYMENT_COLORS = {
   transfer: '#8b5cf6'
 };
 
+// Hoisted static table column definitions (zero re-allocation on render/filter)
+const RETURN_COLUMNS = [
+  {
+    title: 'رقم الفاتورة',
+    dataIndex: 'invoice_number',
+    key: 'invoice_number',
+    width: 140,
+    render: (v) => <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#dc2626' }}>{v}</span>
+  },
+  {
+    title: 'الصنف المرتجع',
+    dataIndex: 'product_name',
+    key: 'product_name',
+    render: (val, r) => (
+      <div>
+        <strong style={{ color: '#0f172a' }}>{val || 'صنف غير محدد'}</strong>
+        {r.product_code && (
+          <div style={{ fontSize: 11, color: '#64748b' }}>كود: {r.product_code}</div>
+        )}
+      </div>
+    )
+  },
+  {
+    title: 'الكمية',
+    dataIndex: 'quantity',
+    key: 'quantity',
+    width: 110,
+    align: 'center',
+    render: (q) => (
+      <span style={{ background: '#FEE2E2', color: '#991B1B', fontWeight: 800, fontSize: 11.5, padding: '3px 8px', borderRadius: 6 }}>
+        {q} قطعة
+      </span>
+    )
+  },
+  {
+    title: 'سعر الوحدة',
+    dataIndex: 'unit_price',
+    key: 'unit_price',
+    width: 120,
+    render: (p) => `${parseFloat(p || 0).toLocaleString()} ج.م`
+  },
+  {
+    title: 'إجمالي المسترد',
+    dataIndex: 'line_total',
+    key: 'line_total',
+    width: 140,
+    render: (amt) => (
+      <strong style={{ color: '#b91c1c', fontSize: 13.5 }}>
+        -{parseFloat(amt || 0).toLocaleString()} ج.م
+      </strong>
+    )
+  },
+  {
+    title: 'البائع المستلم',
+    dataIndex: 'salesperson_name',
+    key: 'salesperson_name',
+    width: 130,
+    render: (sp) => (
+      <span style={{ background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', fontWeight: 700, fontSize: 11, padding: '2px 8px', borderRadius: 6 }}>
+        {sp || 'كاشير'}
+      </span>
+    )
+  },
+  {
+    title: 'العميل',
+    dataIndex: 'customer_name',
+    key: 'customer_name',
+    render: (c, r) => (
+      <div>
+        <span style={{ color: '#334155', fontWeight: 600 }}>{c || 'عميل نقدي'}</span>
+        {r.customer_phone && (
+          <div style={{ fontSize: 11, color: '#64748b' }}>{r.customer_phone}</div>
+        )}
+      </div>
+    )
+  },
+  {
+    title: 'التاريخ',
+    dataIndex: 'invoice_date',
+    key: 'invoice_date',
+    width: 150,
+    render: (d) => (d ? new Date(d).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' }) : '—')
+  }
+];
+
+const EXPENSE_COLUMNS = [
+  {
+    title: 'رقم السند',
+    dataIndex: 'expense_ref',
+    key: 'expense_ref',
+    width: 140,
+    render: (ref) => <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#334155' }}>{ref}</span>
+  },
+  {
+    title: 'النوع',
+    key: 'type',
+    width: 150,
+    render: (_, r) => {
+      if (r.is_refunded) {
+        return (
+          <span style={{ background: '#DCFCE7', color: '#166534', border: '1px solid #BBF7D0', fontWeight: 800, fontSize: 11, padding: '3px 8px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <RotateCcw size={12} />
+            <span>مصروف مرتد</span>
+          </span>
+        );
+      }
+      return (
+        <span style={{ background: '#FFFBEB', color: '#92400E', border: '1px solid #FDE68A', fontWeight: 800, fontSize: 11, padding: '3px 8px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <DollarSign size={12} />
+          <span>صرف نقدية</span>
+        </span>
+      );
+    }
+  },
+  {
+    title: 'التصنيف',
+    dataIndex: 'category',
+    key: 'category',
+    render: (cat, r) => (
+      <div>
+        <span style={{ fontWeight: 700, color: '#0f172a' }}>
+          {cat === 'sales_withdrawal' ? 'سحب بائعين' :
+           cat === 'utility_bill' ? 'فواتير ومرافق' :
+           cat === 'refunded_expense' ? 'مصروف مرتد للدرج' :
+           cat === 'shipping' ? 'مصاريف شحن' :
+           cat === 'buffet' ? 'نثريات وضيافة' : (cat || 'عام')}
+        </span>
+        {r.subcategory && (
+          <span style={{ fontSize: 11, color: '#64748b', marginRight: 6 }}>({r.subcategory})</span>
+        )}
+      </div>
+    )
+  },
+  {
+    title: 'البيان والملاحظات',
+    dataIndex: 'description',
+    key: 'description',
+    render: (desc) => desc || '—'
+  },
+  {
+    title: 'المبلغ',
+    dataIndex: 'amount',
+    key: 'amount',
+    width: 140,
+    render: (amt, r) => (
+      <strong style={{ color: r.is_refunded ? '#16a34a' : '#b45309', fontSize: 13.5 }}>
+        {r.is_refunded ? '+' : '-'}{parseFloat(amt || 0).toLocaleString()} ج.م
+      </strong>
+    )
+  },
+  {
+    title: 'المسؤول',
+    dataIndex: 'recorded_by_name',
+    key: 'recorded_by_name',
+    width: 130,
+    render: (name) => <Tag color="default">{name}</Tag>
+  },
+  {
+    title: 'التاريخ',
+    dataIndex: 'expense_date',
+    key: 'expense_date',
+    width: 130,
+    render: (d) => (d ? dayjs(d).format('YYYY-MM-DD') : '—')
+  }
+];
+
+const returnRowKey = (r) => r.id || `${r.invoice_number}-${r.product_code}`;
+const expenseRowKey = (r) => r.id || r.expense_ref;
+
 export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin: propIsAdmin }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const storedUser = (() => {
+  const storedUser = useMemo(() => {
+    if (propCurrentUser) return null;
     try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch (e) { return {}; }
-  })();
+  }, [propCurrentUser]);
   const currentUser = propCurrentUser || storedUser;
   const userBranchId = currentUser?.branch_id || currentUser?.branchId;
   const isSuperAdmin = currentUser?.role === 'super_admin';
@@ -131,22 +302,17 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
   const [topProductView, setTopProductView] = useState('chart');
   const [topProductMetric, setTopProductMetric] = useState('revenue'); // 'revenue' | 'quantity'
 
-  // Search filters for tables
+  // Search filters for tables (deferred for non-blocking typing)
   const [returnSearch, setReturnSearch] = useState('');
   const [expenseSearch, setExpenseSearch] = useState('');
+  const deferredReturnSearch = useDeferredValue(returnSearch);
+  const deferredExpenseSearch = useDeferredValue(expenseSearch);
 
-  // Responsive Viewport Detection
-  const [windowWidth, setWindowWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1200));
+  // Responsive Viewport Detection (AntD Grid breakpoint — avoids per-pixel resize re-renders)
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
 
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isMobile = windowWidth < 768;
-
-  const fetchBranches = async () => {
+  const fetchBranches = useCallback(async () => {
     try {
       const res = await api.get('/api/swm/branches');
       if (res.data?.success) {
@@ -155,9 +321,9 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
     } catch (err) {
       console.error('Failed to load branches:', err);
     }
-  };
+  }, []);
 
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
       const params = { branch_id: selectedBranch, period };
@@ -166,7 +332,10 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
         params.endDate = dateRange[1].format('YYYY-MM-DD');
       }
 
-      const res = await api.get('/api/swm/analytics/sales-dashboard', { params });
+      const res = await api.get('/api/swm/analytics/sales-dashboard', {
+        params,
+        ...(forceRefresh ? { forceRefresh: true } : {})
+      });
       if (res.data?.success) {
         setSalesData(res.data.data);
       }
@@ -177,17 +346,17 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedBranch, period, dateRange]);
 
   useEffect(() => {
     fetchBranches();
-  }, []);
+  }, [fetchBranches]);
 
   useEffect(() => {
-    fetchDashboardData();
-  }, [selectedBranch, period, dateRange]);
+    fetchDashboardData(false);
+  }, [fetchDashboardData]);
 
-  const handlePresetChange = (presetKey) => {
+  const handlePresetChange = useCallback((presetKey) => {
     setPeriod(presetKey);
     if (presetKey === 'today') {
       setDateRange([dayjs().startOf('day'), dayjs().endOf('day')]);
@@ -198,9 +367,9 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
     } else if (presetKey === 'year') {
       setDateRange([dayjs().startOf('year'), dayjs().endOf('day')]);
     }
-  };
+  }, []);
 
-  const handleCustomRangeChange = (dates) => {
+  const handleCustomRangeChange = useCallback((dates) => {
     if (dates && dates[0] && dates[1]) {
       setDateRange(dates);
       setPeriod('custom');
@@ -208,7 +377,14 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
       setDateRange([dayjs().startOf('month'), dayjs()]);
       setPeriod('month');
     }
-  };
+  }, []);
+
+  // O(1) branch lookup map
+  const branchesMap = useMemo(() => {
+    const map = new Map();
+    for (const b of branchesList) map.set(String(b.id), b);
+    return map;
+  }, [branchesList]);
 
   // Metrics extracted from backend
   const metrics = salesData?.sales_metrics || {};
@@ -233,16 +409,30 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
     }))
     .filter(c => c.total_revenue > 0), [rawTopCategories]);
 
-  const totalCatRevenue = topCategories.reduce((acc, c) => acc + c.total_revenue, 0);
+  const totalCatRevenue = useMemo(
+    () => topCategories.reduce((acc, c) => acc + c.total_revenue, 0),
+    [topCategories]
+  );
   const topSellers = salesData?.graphical_analytics?.customer_analytics?.top_sellers || [];
   const returnsItems = returns.returns_items || [];
+  const totalReturnedPieces = useMemo(
+    () => returnsItems.reduce((acc, cur) => acc + parseInt(cur.quantity || 1, 10), 0),
+    [returnsItems]
+  );
   const expensesList = profitLoss.expenses_list || [];
   const branchPerformance = salesData?.graphical_analytics?.branch_performance || [];
 
-  // Filtered Returns & Expenses
+  const isCurrentBranchEcom = selectedBranch === '2' || branchesMap.get(String(selectedBranch))?.branch_type === 'ecom_warehouse';
+  const activeTopProductDataKey = topProductMetric === 'revenue' ? 'total_revenue' : 'units_sold';
+  const maxTopProductMetricVal = useMemo(
+    () => Math.max(...topProducts.map((p) => Number(p[activeTopProductDataKey] || 0)), 1),
+    [topProducts, activeTopProductDataKey]
+  );
+
+  // Filtered Returns & Expenses (deferred search input for instant typing)
   const filteredReturnsItems = useMemo(() => {
-    if (!returnSearch.trim()) return returnsItems;
-    const q = returnSearch.toLowerCase();
+    const q = deferredReturnSearch.trim().toLowerCase();
+    if (!q) return returnsItems;
     return returnsItems.filter(item =>
       String(item.invoice_number || '').toLowerCase().includes(q) ||
       String(item.product_name || '').toLowerCase().includes(q) ||
@@ -250,18 +440,18 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
       String(item.salesperson_name || '').toLowerCase().includes(q) ||
       String(item.customer_name || '').toLowerCase().includes(q)
     );
-  }, [returnsItems, returnSearch]);
+  }, [returnsItems, deferredReturnSearch]);
 
   const filteredExpensesList = useMemo(() => {
-    if (!expenseSearch.trim()) return expensesList;
-    const q = expenseSearch.toLowerCase();
+    const q = deferredExpenseSearch.trim().toLowerCase();
+    if (!q) return expensesList;
     return expensesList.filter(item =>
       String(item.expense_ref || '').toLowerCase().includes(q) ||
       String(item.category || '').toLowerCase().includes(q) ||
       String(item.description || '').toLowerCase().includes(q) ||
       String(item.recorded_by_name || '').toLowerCase().includes(q)
     );
-  }, [expensesList, expenseSearch]);
+  }, [expensesList, deferredExpenseSearch]);
 
   // Payment Breakdown
   const netRevenueVal = Number(financials.net_revenue || metrics.net_sales || 0);
@@ -288,11 +478,11 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
   }, [netCashVal, netVisaVal, netTransferVal, netRevenueVal]);
 
   // Export to Excel (CSV with UTF-8 BOM for Arabic support)
-  const handleExportExcel = () => {
+  const handleExportExcel = useCallback(() => {
     try {
       const branchName = selectedBranch === 'all'
         ? 'كافة الفروع'
-        : (branchesList.find(b => String(b.id) === String(selectedBranch))?.branch_name || 'الفرع المحدد');
+        : (branchesMap.get(String(selectedBranch))?.branch_name || 'الفرع المحدد');
 
       const dateStr = `${dateRange[0]?.format('YYYY-MM-DD')} إلى ${dateRange[1]?.format('YYYY-MM-DD')}`;
 
@@ -354,184 +544,17 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
       console.error('Export failed:', err);
       message.error('حدث خطأ أثناء تصدير التقرير');
     }
-  };
+  }, [selectedBranch, branchesMap, dateRange, metrics, financials, returns, profitLoss, netCashVal, cashPct, netVisaVal, visaPct, netTransferVal, transferPct, branchPerformance, topSellers]);
 
-  const handlePrintReport = () => {
+  const handlePrintReport = useCallback(() => {
     window.print();
-  };
-
-  // Return Log Table Columns
-  const returnColumns = [
-    {
-      title: 'رقم الفاتورة',
-      dataIndex: 'invoice_number',
-      key: 'invoice_number',
-      width: 140,
-      render: (v) => <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#dc2626' }}>{v}</span>
-    },
-    {
-      title: 'الصنف المرتجع',
-      dataIndex: 'product_name',
-      key: 'product_name',
-      render: (val, r) => (
-        <div>
-          <strong style={{ color: '#0f172a' }}>{val || 'صنف غير محدد'}</strong>
-          {r.product_code && (
-            <div style={{ fontSize: 11, color: '#64748b' }}>كود: {r.product_code}</div>
-          )}
-        </div>
-      )
-    },
-    {
-      title: 'الكمية',
-      dataIndex: 'quantity',
-      key: 'quantity',
-      width: 110,
-      align: 'center',
-      render: (q) => (
-        <span style={{ background: '#FEE2E2', color: '#991B1B', fontWeight: 800, fontSize: 11.5, padding: '3px 8px', borderRadius: 6 }}>
-          {q} قطعة
-        </span>
-      )
-    },
-    {
-      title: 'سعر الوحدة',
-      dataIndex: 'unit_price',
-      key: 'unit_price',
-      width: 120,
-      render: (p) => `${parseFloat(p || 0).toLocaleString()} ج.م`
-    },
-    {
-      title: 'إجمالي المسترد',
-      dataIndex: 'line_total',
-      key: 'line_total',
-      width: 140,
-      render: (amt) => (
-        <strong style={{ color: '#b91c1c', fontSize: 13.5 }}>
-          -{parseFloat(amt || 0).toLocaleString()} ج.م
-        </strong>
-      )
-    },
-    {
-      title: 'البائع المستلم',
-      dataIndex: 'salesperson_name',
-      key: 'salesperson_name',
-      width: 130,
-      render: (sp) => (
-        <span style={{ background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', fontWeight: 700, fontSize: 11, padding: '2px 8px', borderRadius: 6 }}>
-          {sp || 'كاشير'}
-        </span>
-      )
-    },
-    {
-      title: 'العميل',
-      dataIndex: 'customer_name',
-      key: 'customer_name',
-      render: (c, r) => (
-        <div>
-          <span style={{ color: '#334155', fontWeight: 600 }}>{c || 'عميل نقدي'}</span>
-          {r.customer_phone && (
-            <div style={{ fontSize: 11, color: '#64748b' }}>{r.customer_phone}</div>
-          )}
-        </div>
-      )
-    },
-    {
-      title: 'التاريخ',
-      dataIndex: 'invoice_date',
-      key: 'invoice_date',
-      width: 150,
-      render: (d) => (d ? new Date(d).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' }) : '—')
-    }
-  ];
-
-  // Expenses Ledger Columns
-  const expenseColumns = [
-    {
-      title: 'رقم السند',
-      dataIndex: 'expense_ref',
-      key: 'expense_ref',
-      width: 140,
-      render: (ref) => <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#334155' }}>{ref}</span>
-    },
-    {
-      title: 'النوع',
-      key: 'type',
-      width: 150,
-      render: (_, r) => {
-        if (r.is_refunded) {
-          return (
-            <span style={{ background: '#DCFCE7', color: '#166534', border: '1px solid #BBF7D0', fontWeight: 800, fontSize: 11, padding: '3px 8px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <RotateCcw size={12} />
-              <span>مصروف مرتد</span>
-            </span>
-          );
-        }
-        return (
-          <span style={{ background: '#FFFBEB', color: '#92400E', border: '1px solid #FDE68A', fontWeight: 800, fontSize: 11, padding: '3px 8px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <DollarSign size={12} />
-            <span>صرف نقدية</span>
-          </span>
-        );
-      }
-    },
-    {
-      title: 'التصنيف',
-      dataIndex: 'category',
-      key: 'category',
-      render: (cat, r) => (
-        <div>
-          <span style={{ fontWeight: 700, color: '#0f172a' }}>
-            {cat === 'sales_withdrawal' ? 'سحب بائعين' :
-             cat === 'utility_bill' ? 'فواتير ومرافق' :
-             cat === 'refunded_expense' ? 'مصروف مرتد للدرج' :
-             cat === 'shipping' ? 'مصاريف شحن' :
-             cat === 'buffet' ? 'نثريات وضيافة' : (cat || 'عام')}
-          </span>
-          {r.subcategory && (
-            <span style={{ fontSize: 11, color: '#64748b', marginRight: 6 }}>({r.subcategory})</span>
-          )}
-        </div>
-      )
-    },
-    {
-      title: 'البيان والملاحظات',
-      dataIndex: 'description',
-      key: 'description',
-      render: (desc) => desc || '—'
-    },
-    {
-      title: 'المبلغ',
-      dataIndex: 'amount',
-      key: 'amount',
-      width: 140,
-      render: (amt, r) => (
-        <strong style={{ color: r.is_refunded ? '#16a34a' : '#b45309', fontSize: 13.5 }}>
-          {r.is_refunded ? '+' : '-'}{parseFloat(amt || 0).toLocaleString()} ج.م
-        </strong>
-      )
-    },
-    {
-      title: 'المسؤول',
-      dataIndex: 'recorded_by_name',
-      key: 'recorded_by_name',
-      width: 130,
-      render: (name) => <Tag color="default">{name}</Tag>
-    },
-    {
-      title: 'التاريخ',
-      dataIndex: 'expense_date',
-      key: 'expense_date',
-      width: 130,
-      render: (d) => (d ? dayjs(d).format('YYYY-MM-DD') : '—')
-    }
-  ];
+  }, []);
 
   const currentBranchLabel = selectedBranch === 'all'
     ? 'كافة الفروع (المنظومة كاملة)'
     : selectedBranch === 'retail'
     ? 'فروع التجزئة (POS)'
-    : (branchesList.find(b => String(b.id) === String(selectedBranch))?.branch_name || 'الفرع المحدد');
+    : (branchesMap.get(String(selectedBranch))?.branch_name || 'الفرع المحدد');
 
   const pageContent = (
     <div style={{ fontFamily: "'Cairo', sans-serif", color: '#0F172A', direction: 'rtl' }}>
@@ -803,7 +826,7 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
           </button>
 
           <button
-            onClick={fetchDashboardData}
+            onClick={() => fetchDashboardData(true)}
             disabled={loading}
             style={{
               padding: '9px 18px',
@@ -897,7 +920,7 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
             >
               <MapPin size={15} color={GOLD_TEXT} />
               <span>
-                {branchesList.find((b) => String(b.id) === String(selectedBranch))?.branch_name ||
+                {branchesMap.get(String(selectedBranch))?.branch_name ||
                   currentUser?.branch_name ||
                   currentUser?.branchName ||
                   'فرعك الحالي'}
@@ -1403,13 +1426,12 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
               {/* Top Products */}
               <div className="card-luxury" style={{ padding: isMobile ? '16px 14px' : '22px 24px' }}>
                 {(() => {
-                  const isCurrentBranchEcom = selectedBranch === '2' || branchesList.find(b => String(b.id) === String(selectedBranch))?.branch_type === 'ecom_warehouse';
                   const topProductsSectionTitle = isCurrentBranchEcom
                     ? 'أعلى المنتجات مبيعاً بالمتجر الإلكتروني'
                     : (selectedBranch === 'all' ? 'أعلى المنتجات مبيعاً (المنظومة كاملة)' : 'أعلى المنتجات مبيعاً بالفرع');
                   const dynamicHeight = Math.max(320, topProducts.length * 48);
-                  const activeDataKey = topProductMetric === 'revenue' ? 'total_revenue' : 'units_sold';
-                  const maxMetricVal = Math.max(...topProducts.map(p => Number(p[activeDataKey] || 0)), 1);
+                  const activeDataKey = activeTopProductDataKey;
+                  const maxMetricVal = maxTopProductMetricVal;
 
                   return (
                     <>
@@ -1783,7 +1805,7 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
               <div style={{ textAlign: 'center' }}>
                 <span style={{ fontSize: 11.5, color: '#991B1B', fontWeight: 700, display: 'block' }}>إجمالي القطع المرتجعة</span>
                 <strong style={{ fontSize: 17, color: '#7F1D1D' }}>
-                  {returnsItems.reduce((acc, cur) => acc + parseInt(cur.quantity || 1, 10), 0)} قطعة
+                  {totalReturnedPieces} قطعة
                 </strong>
               </div>
               <div style={{ textAlign: 'center' }}>
@@ -1797,8 +1819,8 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
             <Table
               size="middle"
               dataSource={filteredReturnsItems}
-              columns={returnColumns}
-              rowKey={(r) => r.id || `${r.invoice_number}-${r.product_code}`}
+              columns={RETURN_COLUMNS}
+              rowKey={returnRowKey}
               pagination={{ pageSize: 10, showSizeChanger: true }}
               scroll={{ x: 'max-content' }}
               locale={{
@@ -1879,8 +1901,8 @@ export default function SalesReportsPage({ currentUser: propCurrentUser, isAdmin
             <Table
               size="middle"
               dataSource={filteredExpensesList}
-              columns={expenseColumns}
-              rowKey={(r) => r.id || r.expense_ref}
+              columns={EXPENSE_COLUMNS}
+              rowKey={expenseRowKey}
               pagination={{ pageSize: 10, showSizeChanger: true }}
               scroll={{ x: 'max-content' }}
               locale={{

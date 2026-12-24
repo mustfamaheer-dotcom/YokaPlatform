@@ -1,13 +1,13 @@
 import React from 'react';
 import { Button, Typography, Space, Row, Col } from 'antd';
-import { PrinterOutlined, FilePdfOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { PrinterOutlined, FilePdfOutlined, CheckCircleOutlined, BarcodeOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import yokaLogo from '../assets/yokaStoreTransparent.png';
 import { printHtmlContent } from '../utils/printUtils';
 
 const { Text } = Typography;
 
-export default function DispatchNoteA4({ transfer, onClose }) {
+export default function DispatchNoteA4({ transfer, onClose, onPrintBarcodes }) {
   if (!transfer) return null;
 
   const handlePrint = () => {
@@ -24,18 +24,29 @@ export default function DispatchNoteA4({ transfer, onClose }) {
   };
 
   const items = transfer.items || [];
+  const totalPieces = transfer.total_units || items.reduce((sum, it) => sum + (parseInt(it.quantity, 10) || 0), 0);
 
   return (
     <div>
       {/* Action Bar (Hidden during print) */}
-      <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <Space>
+      <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
+        <Space wrap>
           <Button type="primary" size="large" icon={<PrinterOutlined />} onClick={handlePrint} className="btn-print" style={{ backgroundColor: '#0B0F17', color: '#DFCA95', borderColor: '#C8A45C', fontWeight: 700 }}>
             طباعة إذن الصرف (A4)
           </Button>
           <Button size="large" icon={<FilePdfOutlined />} onClick={handlePrint} className="btn-print" style={{ backgroundColor: '#0B0F17', color: '#DFCA95', borderColor: '#C8A45C', fontWeight: 700 }}>
             حفظ كملف PDF
           </Button>
+          {onPrintBarcodes && (
+            <Button
+              size="large"
+              icon={<BarcodeOutlined />}
+              onClick={() => onPrintBarcodes(transfer)}
+              style={{ color: '#0f766e', borderColor: '#0f766e', background: '#ffffff', fontWeight: 700 }}
+            >
+              طباعة باركود القطع ({totalPieces} ملصق)
+            </Button>
+          )}
         </Space>
         {onClose && <Button onClick={onClose}>إغلاق</Button>}
       </div>

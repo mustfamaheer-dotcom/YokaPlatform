@@ -62,7 +62,9 @@ export default function BarcodePrintModal({
   open,
   onClose,
   invoiceData = null,
-  itemsData = []
+  itemsData = [],
+  title = 'طباعة ملصقات الباركود للقطع المستلمة (Barcode Labels)',
+  hintText = 'يتم تعيين عدد الملصقات تلقائياً بناءً على عدد القطع المشتراة في الفاتورة.'
 }) {
   const [printList, setPrintList] = useState([]);
   const stickerSize = '38x25'; // Standard thermal sticker roll size (38mm x 25mm)
@@ -339,7 +341,7 @@ export default function BarcodePrintModal({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '96%' }}>
           <Space align="middle">
             <BarcodeOutlined style={{ color: '#2563eb', fontSize: 20 }} />
-            <span style={{ fontSize: 16, fontWeight: 700 }}>طباعة ملصقات الباركود للقطع المستلمة (Barcode Labels)</span>
+            <span style={{ fontSize: 16, fontWeight: 700 }}>{title}</span>
           </Space>
           <Tag color="blue" style={{ fontSize: 13, fontWeight: 700, padding: '3px 10px' }}>
             إجمالي الملصقات: {totalStickersToPrint} ملصق
@@ -479,7 +481,7 @@ export default function BarcodePrintModal({
             </Text>
           </Space>
           <Text type="secondary" style={{ fontSize: 11, color: '#16a34a', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <Lightbulb size={12} /> يتم تعيين عدد الملصقات تلقائياً بناءً على عدد القطع المشتراة في الفاتورة.
+            <Lightbulb size={12} /> {hintText}
           </Text>
         </div>
 

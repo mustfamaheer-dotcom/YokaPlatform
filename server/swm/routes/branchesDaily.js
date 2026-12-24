@@ -51,12 +51,12 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
     const invParams = [];
     let pIdx = 1;
 
-    // Date range filter
-    invWhere.push(`DATE(si.invoice_date) >= $${pIdx}`);
+    // Sargable date range filter (uses composite index on invoice_date)
+    invWhere.push(`si.invoice_date >= $${pIdx}::date`);
     invParams.push(startDateVal);
     pIdx++;
 
-    invWhere.push(`DATE(si.invoice_date) <= $${pIdx}`);
+    invWhere.push(`si.invoice_date < ($${pIdx}::date + INTERVAL '1 day')`);
     invParams.push(endDateVal);
     pIdx++;
 
@@ -98,11 +98,11 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
     const expParams = [];
     let epIdx = 1;
 
-    expWhere.push(`DATE(e.expense_date) >= $${epIdx}`);
+    expWhere.push(`e.expense_date >= $${epIdx}::date`);
     expParams.push(startDateVal);
     epIdx++;
 
-    expWhere.push(`DATE(e.expense_date) <= $${epIdx}`);
+    expWhere.push(`e.expense_date <= $${epIdx}::date`);
     expParams.push(endDateVal);
     epIdx++;
 
@@ -114,8 +114,13 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
 
     const expWhereSql = expWhere.length > 0 ? `WHERE ${expWhere.join(' AND ')}` : '';
 
-    // 1. Fetch Invoices for Aggregation and Calculations
+    // 1. Fetch Invoices (scoped item aggregation via CTE — avoids full table scan) and Expenses in parallel
     const allFilteredInvoicesSql = `
+      WITH scoped_inv AS (
+        SELECT si.id
+        FROM swm_sales_invoices si
+        ${invWhereSql}
+      )
       SELECT si.id, si.invoice_number, si.branch_id, si.salesperson_id,
              si.customer_name, si.customer_phone, si.invoice_date,
              si.subtotal, si.discount_amount, si.tax_amount, si.final_amount,
@@ -128,17 +133,15 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
       JOIN branches b ON b.id = si.branch_id
       LEFT JOIN users u ON u.id = si.salesperson_id
       LEFT JOIN (
-        SELECT invoice_id, COUNT(id) AS items_count, SUM(quantity) AS total_qty
-        FROM swm_sales_invoice_items
-        GROUP BY invoice_id
+        SELECT sii.invoice_id, COUNT(sii.id) AS items_count, SUM(sii.quantity) AS total_qty
+        FROM swm_sales_invoice_items sii
+        WHERE sii.invoice_id IN (SELECT id FROM scoped_inv)
+        GROUP BY sii.invoice_id
       ) item_stats ON item_stats.invoice_id = si.id
       ${invWhereSql}
       ORDER BY si.invoice_date DESC, si.id DESC
     `;
 
-    const allInvoices = await query(allFilteredInvoicesSql, invParams);
-
-    // 2. Fetch Expenses for the same scope
     const expensesSql = `
       SELECT e.id, e.branch_id, e.amount, e.category, e.description, e.expense_date,
              b.branch_name, b.branch_code, b.branch_type
@@ -147,7 +150,11 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
       ${expWhereSql}
       ORDER BY e.expense_date DESC
     `;
-    const allExpenses = await query(expensesSql, expParams);
+
+    const [allInvoices, allExpenses] = await Promise.all([
+      query(allFilteredInvoicesSql, invParams),
+      query(expensesSql, expParams)
+    ]);
 
     // 3. Compute High-Level Financial KPIs
     let totalInflow = 0;

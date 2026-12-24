@@ -30,20 +30,52 @@ router.get('/analytics', requireAuth, requireRole(['super_admin', 'admin', 'supe
     const filterParams = isAll ? [intervalDays] : [numBranch, intervalDays];
     const daysParamIdx = isAll ? '$1' : '$2';
 
-    // 1. Category breakdown in period
-    const catRows = await query(
-      `SELECT e.category,
-              e.subcategory,
-              COALESCE(SUM(e.amount), 0) AS total_amount,
-              COUNT(e.id) AS count
-       FROM expenses e
-       WHERE 1=1 ${branchFilter}
-         AND e.expense_date >= CURRENT_DATE - (${daysParamIdx} || ' days')::INTERVAL
-         AND e.status = 'approved'
-       GROUP BY e.category, e.subcategory
-       ORDER BY total_amount DESC`,
-      filterParams
-    );
+    // Fetch category breakdown, daily spending trend, and staff spending in parallel
+    const [catRows, trendRows, staffRows] = await Promise.all([
+      query(
+        `SELECT e.category,
+                e.subcategory,
+                COALESCE(SUM(e.amount), 0) AS total_amount,
+                COUNT(e.id) AS count
+         FROM expenses e
+         WHERE 1=1 ${branchFilter}
+           AND e.expense_date >= CURRENT_DATE - (${daysParamIdx} || ' days')::INTERVAL
+           AND e.status = 'approved'
+         GROUP BY e.category, e.subcategory
+         ORDER BY total_amount DESC`,
+        filterParams
+      ),
+      query(
+        `SELECT TO_CHAR(DATE(e.expense_date), 'YYYY-MM-DD') AS day_date,
+                TO_CHAR(DATE(e.expense_date), 'DD/MM') AS day_label,
+                COALESCE(SUM(CASE WHEN e.category = 'refunded_expense' THEN 0 ELSE e.amount END), 0) AS total_amount,
+                COALESCE(SUM(CASE WHEN e.category = 'sales_withdrawal' THEN e.amount ELSE 0 END), 0) AS withdrawal_amount,
+                COALESCE(SUM(CASE WHEN e.category = 'utility_bill' THEN e.amount ELSE 0 END), 0) AS bills_amount,
+                COUNT(e.id) AS count
+         FROM expenses e
+         WHERE 1=1 ${branchFilter}
+           AND e.expense_date >= CURRENT_DATE - (${daysParamIdx} || ' days')::INTERVAL
+           AND e.status = 'approved'
+         GROUP BY DATE(e.expense_date)
+         ORDER BY DATE(e.expense_date) ASC`,
+        filterParams
+      ),
+      query(
+        `SELECT e.recorded_by,
+                COALESCE(u.full_name, u.username, 'الفرع') AS staff_name,
+                COALESCE(SUM(e.amount), 0) AS total_amount,
+                COUNT(e.id) AS count
+         FROM expenses e
+         LEFT JOIN users u ON u.id = e.recorded_by
+         WHERE 1=1 ${branchFilter}
+           AND e.expense_date >= CURRENT_DATE - (${daysParamIdx} || ' days')::INTERVAL
+           AND e.status = 'approved'
+         GROUP BY e.recorded_by, u.full_name, u.username
+         ORDER BY total_amount DESC
+         LIMIT 6`,
+        filterParams
+      )
+    ]);
 
     let periodTotal = 0;
     const categoryTotals = {};
@@ -78,23 +110,6 @@ router.get('/analytics', requireAuth, requireRole(['super_admin', 'admin', 'supe
       };
     }).sort((a, b) => b.amount - a.amount);
 
-    // 2. Daily spending trend (last N days)
-    const trendRows = await query(
-      `SELECT TO_CHAR(DATE(e.expense_date), 'YYYY-MM-DD') AS day_date,
-              TO_CHAR(DATE(e.expense_date), 'DD/MM') AS day_label,
-              COALESCE(SUM(CASE WHEN e.category = 'refunded_expense' THEN 0 ELSE e.amount END), 0) AS total_amount,
-              COALESCE(SUM(CASE WHEN e.category = 'sales_withdrawal' THEN e.amount ELSE 0 END), 0) AS withdrawal_amount,
-              COALESCE(SUM(CASE WHEN e.category = 'utility_bill' THEN e.amount ELSE 0 END), 0) AS bills_amount,
-              COUNT(e.id) AS count
-       FROM expenses e
-       WHERE 1=1 ${branchFilter}
-         AND e.expense_date >= CURRENT_DATE - (${daysParamIdx} || ' days')::INTERVAL
-         AND e.status = 'approved'
-       GROUP BY DATE(e.expense_date)
-       ORDER BY DATE(e.expense_date) ASC`,
-      filterParams
-    );
-
     const dailyTrend = trendRows.map(r => ({
       date: r.day_date,
       label: r.day_label,
@@ -103,23 +118,6 @@ router.get('/analytics', requireAuth, requireRole(['super_admin', 'admin', 'supe
       bills: parseFloat(r.bills_amount || 0),
       count: parseInt(r.count || 0, 10)
     }));
-
-    // 3. Staff spending breakdown
-    const staffRows = await query(
-      `SELECT e.recorded_by,
-              COALESCE(u.full_name, u.username, 'الفرع') AS staff_name,
-              COALESCE(SUM(e.amount), 0) AS total_amount,
-              COUNT(e.id) AS count
-       FROM expenses e
-       LEFT JOIN users u ON u.id = e.recorded_by
-       WHERE 1=1 ${branchFilter}
-         AND e.expense_date >= CURRENT_DATE - (${daysParamIdx} || ' days')::INTERVAL
-         AND e.status = 'approved'
-       GROUP BY e.recorded_by, u.full_name, u.username
-       ORDER BY total_amount DESC
-       LIMIT 6`,
-      filterParams
-    );
 
     const staffBreakdown = staffRows.map(r => ({
       userId: r.recorded_by,
@@ -203,11 +201,7 @@ router.get('/', requireAuth, requireBranchScope, async (req, res) => {
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    // Get count
-    const [countRes] = await query(`SELECT COUNT(e.id) AS total FROM expenses e ${whereSql}`, params);
-    const total = parseInt(countRes?.total || 0, 10);
-
-    // Get expenses list
+    // Get expenses list and aggregated metrics (including total count) in parallel — eliminates redundant COUNT query
     const sql = `
       SELECT e.*,
              u.full_name AS recorded_by_name,
@@ -219,20 +213,22 @@ router.get('/', requireAuth, requireBranchScope, async (req, res) => {
       LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const expenses = await query(sql, params);
+    const [expenses, [metrics]] = await Promise.all([
+      query(sql, params),
+      query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN category IN ('sales_withdrawal', 'utility_bill') THEN amount ELSE 0 END), 0) AS total_out,
+           COALESCE(SUM(CASE WHEN category = 'refunded_expense' THEN amount ELSE 0 END), 0) AS total_refunded,
+           COALESCE(SUM(CASE WHEN category = 'sales_withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawals,
+           COALESCE(SUM(CASE WHEN category = 'utility_bill' THEN amount ELSE 0 END), 0) AS total_bills,
+           COUNT(id) AS count
+         FROM expenses e
+         ${whereSql}`,
+        params
+      )
+    ]);
 
-    // Calculate daily metrics
-    const [metrics] = await query(
-      `SELECT
-         COALESCE(SUM(CASE WHEN category IN ('sales_withdrawal', 'utility_bill') THEN amount ELSE 0 END), 0) AS total_out,
-         COALESCE(SUM(CASE WHEN category = 'refunded_expense' THEN amount ELSE 0 END), 0) AS total_refunded,
-         COALESCE(SUM(CASE WHEN category = 'sales_withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawals,
-         COALESCE(SUM(CASE WHEN category = 'utility_bill' THEN amount ELSE 0 END), 0) AS total_bills,
-         COUNT(id) AS count
-       FROM expenses e
-       ${whereSql}`,
-      params
-    );
+    const total = parseInt(metrics?.count || 0, 10);
 
     const totalOut = parseFloat(metrics?.total_out || 0);
     const totalRefunded = parseFloat(metrics?.total_refunded || 0);

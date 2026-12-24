@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useDebounce from '../hooks/useDebounce';
 import {
@@ -121,6 +121,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   // Barcode Print Modal State
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
   const [barcodeModalItems, setBarcodeModalItems] = useState([]);
+  const [barcodeModalMeta, setBarcodeModalMeta] = useState(null);
 
   // Master Product Modal State (Full Product Add & Edit from Products & Categories)
   const [masterProductModalOpen, setMasterProductModalOpen] = useState(false);
@@ -143,9 +144,11 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   const watchedMasterCode = Form.useWatch('product_code', masterProductForm);
   const watchedMasterPrice = Form.useWatch('selling_price', masterProductForm);
 
-  const activeMasterColors = masterVariantMode === 'multi'
-    ? masterSelectedMultiColors
-    : (watchedMasterColor ? [watchedMasterColor] : (editingMasterProduct?.color ? editingMasterProduct.color.split('/').map(c => c.trim()) : []));
+  const activeMasterColors = useMemo(() => (
+    masterVariantMode === 'multi'
+      ? masterSelectedMultiColors
+      : (watchedMasterColor ? [watchedMasterColor] : (editingMasterProduct?.color ? editingMasterProduct.color.split('/').map(c => c.trim()) : []))
+  ), [masterVariantMode, masterSelectedMultiColors, watchedMasterColor, editingMasterProduct?.color]);
 
   // Inline Quick Add state inside Master Product Modal
   const [newCategoryInput, setNewCategoryInput] = useState('');
@@ -1456,6 +1459,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
       selling_price: it.selling_price,
       quantity: parseInt(it.quantity, 10) || 1
     }));
+    setBarcodeModalMeta(null);
     setBarcodeModalItems(printItems);
     setBarcodeModalOpen(true);
   };
@@ -1476,6 +1480,37 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
       selling_price: it.selling_price,
       quantity: it.quantity || 1
     }));
+    setBarcodeModalMeta(null);
+    setBarcodeModalItems(printItems);
+    setBarcodeModalOpen(true);
+  };
+
+  const handleOpenBarcodePrintFromTransfer = (transferData) => {
+    const items = transferData?.items || [];
+    const printItems = items
+      .filter((it) => (parseInt(it.quantity, 10) || 0) > 0)
+      .map((it) => ({
+        id: it.id,
+        product_id: it.product_id,
+        variant_id: it.variant_id || null,
+        product_name: it.product_name,
+        product_code: it.product_code || it.master_product_code || '',
+        sku: it.variant_sku || it.product_code || it.master_product_code || '',
+        barcode: it.variant_barcode || it.barcode || '',
+        product_barcode: it.product_barcode || '',
+        variant_barcode: it.variant_barcode || '',
+        color: it.color || '',
+        size: it.size || '',
+        selling_price: parseFloat(it.selling_price) || 0,
+        quantity: parseInt(it.quantity, 10) || 1
+      }));
+    if (printItems.length === 0) {
+      return message.warning('لا توجد أصناف أو كميات صالحة لطباعة الباركود في إذن الصرف');
+    }
+    setBarcodeModalMeta({
+      title: 'طباعة ملصقات الباركود للقطع المنصرفة (Barcode Labels)',
+      hintText: 'يتم تعيين عدد الملصقات تلقائياً بناءً على عدد القطع المنصرفة في إذن الصرف.'
+    });
     setBarcodeModalItems(printItems);
     setBarcodeModalOpen(true);
   };
@@ -1607,6 +1642,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
             cancelText: 'لاحقاً',
             okButtonProps: { style: { backgroundColor: '#0d9488', borderColor: '#0d9488' } },
             onOk: () => {
+              setBarcodeModalMeta(null);
               setBarcodeModalItems(printItemsSnapshot);
               setBarcodeModalOpen(true);
             }
@@ -2196,8 +2232,8 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
     linkedSubmitting
   ]);
 
-  // Table Columns
-  const invoiceColumns = [
+  // Table Columns (memoized to prevent rebuilding both tables on every modal keystroke)
+  const invoiceColumns = useMemo(() => [
     {
       title: 'الفاتورة والتاريخ',
       dataIndex: 'invoice_number',
@@ -2339,9 +2375,9 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
         </Space>
       )
     }
-  ];
+  ], [branchesList]);
 
-  const returnColumns = [
+  const returnColumns = useMemo(() => [
     {
       title: 'رقم إشعار المرتجع',
       dataIndex: 'return_number',
@@ -2428,7 +2464,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
         </Button>
       )
     }
-  ];
+  ], []);
 
   return (
     <div>
@@ -4924,8 +4960,12 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
       {/* ========================================================= */}
       <BarcodePrintModal
         open={barcodeModalOpen}
-        onClose={() => setBarcodeModalOpen(false)}
+        onClose={() => {
+          setBarcodeModalOpen(false);
+          setBarcodeModalMeta(null);
+        }}
         itemsData={barcodeModalItems}
+        {...(barcodeModalMeta || {})}
       />
 
       {/* ========================================================= */}
@@ -5925,12 +5965,13 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
         open={dispatchPrintModalOpen}
         onCancel={() => setDispatchPrintModalOpen(false)}
         footer={null}
-        width={850}
+        width={900}
         destroyOnHidden
       >
         <DispatchNoteA4
           transfer={createdTransferForPrint}
           onClose={() => setDispatchPrintModalOpen(false)}
+          onPrintBarcodes={handleOpenBarcodePrintFromTransfer}
         />
       </Modal>
     </div>

@@ -15,39 +15,77 @@ import { trackPurchase } from '../services/tracker';
 
 const { Title, Text } = Typography;
 
-export default function OrderSuccess() {
+const ORDER_COLUMNS = [
+  {
+    title: 'الصنف',
+    dataIndex: 'product_name',
+    key: 'product_name',
+    render: (text, r) => (
+      <div>
+        <Text strong>{text}</Text>
+        {r.variant_desc && <Text type="secondary" style={{ display: 'block', fontSize: 12 }}>{r.variant_desc}</Text>}
+      </div>
+    )
+  },
+  {
+    title: 'الكمية',
+    dataIndex: 'quantity',
+    key: 'quantity',
+    align: 'center',
+    width: 80
+  },
+  {
+    title: 'سعر الوحدة',
+    dataIndex: 'unit_price',
+    key: 'unit_price',
+    width: 110,
+    render: (val) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{parseFloat(val).toLocaleString()} ج.م</span>
+  },
+  {
+    title: 'الإجمالي',
+    dataIndex: 'line_total',
+    key: 'line_total',
+    width: 120,
+    render: (val) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{parseFloat(val).toLocaleString()} ج.م</span>
+  }
+];
+
+export default function OrderSuccess({ storeSettings: externalSettings }) {
   const { message } = AntdApp.useApp();
   const { orderNumber } = useParams();
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [savingImage, setSavingImage] = useState(false);
-  const [storeSettings, setStoreSettings] = useState(null);
+  const [localSettings, setLocalSettings] = useState(null);
+  const storeSettings = externalSettings || localSettings;
 
   useEffect(() => {
-    fetchOrderDetails();
-    api.get('/api/ecp/catalog/store-settings')
-      .then(res => {
-        if (res.data?.success && res.data?.data) {
-          setStoreSettings(res.data.data);
+    let cancelled = false;
+    const loadData = async () => {
+      setLoading(true);
+      try {
+        const [orderRes, settingsRes] = await Promise.all([
+          api.get(`/api/ecp/checkout/order/${orderNumber}`),
+          externalSettings ? Promise.resolve(null) : api.get('/api/ecp/catalog/store-settings').catch(() => null)
+        ]);
+        if (cancelled) return;
+        if (orderRes?.data?.success) {
+          setOrder(orderRes.data.data);
+          trackPurchase(orderNumber, orderRes.data.data?.total_amount);
         }
-      })
-      .catch(() => {});
-  }, [orderNumber]);
-
-  const fetchOrderDetails = async () => {
-    setLoading(true);
-    try {
-      const res = await api.get(`/api/ecp/checkout/order/${orderNumber}`);
-      if (res.data.success) {
-        setOrder(res.data.data);
-        trackPurchase(orderNumber, res.data.data?.total_amount);
+        if (settingsRes?.data?.success && settingsRes?.data?.data) {
+          setLocalSettings(settingsRes.data.data);
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    };
+    loadData();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderNumber]);
 
   if (loading) {
     return (
@@ -58,40 +96,7 @@ export default function OrderSuccess() {
     );
   }
 
-  const columns = [
-    {
-      title: 'الصنف',
-      dataIndex: 'product_name',
-      key: 'product_name',
-      render: (text, r) => (
-        <div>
-          <Text strong>{text}</Text>
-          {r.variant_desc && <Text type="secondary" style={{ display: 'block', fontSize: 12 }}>{r.variant_desc}</Text>}
-        </div>
-      )
-    },
-    {
-      title: 'الكمية',
-      dataIndex: 'quantity',
-      key: 'quantity',
-      align: 'center',
-      width: 80
-    },
-    {
-      title: 'سعر الوحدة',
-      dataIndex: 'unit_price',
-      key: 'unit_price',
-      width: 110,
-      render: (val) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{parseFloat(val).toLocaleString()} ج.م</span>
-    },
-    {
-      title: 'الإجمالي',
-      dataIndex: 'line_total',
-      key: 'line_total',
-      width: 120,
-      render: (val) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{parseFloat(val).toLocaleString()} ج.م</span>
-    }
-  ];
+  const columns = ORDER_COLUMNS;
 
   const waText = encodeURIComponent(`مرحباً يوكا ستور، أود الاستفسار عن طلبي رقم #${orderNumber}`);
   const rawWhatsapp = storeSettings?.contact_whatsapp || '01000000000';

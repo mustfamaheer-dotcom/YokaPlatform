@@ -4,8 +4,23 @@ const crypto = require('crypto');
 
 const RESERVATION_TTL_SECONDS = 900; // 15 minutes
 
-// In-memory active reservations fallback
+// In-memory active reservations fallback (bounded with expired-entry pruning)
 const memoryReservations = new Map();
+const MAX_MEMORY_RESERVATIONS = 2000;
+
+function setMemoryReservation(key, quantity, expiresAt) {
+  if (memoryReservations.size >= MAX_MEMORY_RESERVATIONS && !memoryReservations.has(key)) {
+    const now = Date.now();
+    for (const [k, v] of memoryReservations.entries()) {
+      if (v.expiresAt <= now) memoryReservations.delete(k);
+    }
+    if (memoryReservations.size >= MAX_MEMORY_RESERVATIONS) {
+      const oldest = memoryReservations.keys().next().value;
+      if (oldest !== undefined) memoryReservations.delete(oldest);
+    }
+  }
+  memoryReservations.set(key, { quantity, expiresAt });
+}
 
 /**
  * Acquire distributed mutex lock
@@ -170,16 +185,13 @@ async function reserveCartStock(cartId, branchId, items, ttlSeconds = RESERVATIO
       }
     }
 
-    // 3. Establish the 15-minute reservation
+    // 3. Establish the 15-minute reservation (in parallel)
     const reservationExpiresAt = Date.now() + ttlSeconds * 1000;
-    for (const item of items) {
+    await Promise.all(items.map(async (item) => {
       const key = `ecp:reserve:${branchId}:${item.product_id}:${item.variant_id || 'null'}:${cartId}`;
       await redis.setex(key, ttlSeconds, item.quantity);
-      memoryReservations.set(key, {
-        quantity: parseInt(item.quantity, 10),
-        expiresAt: reservationExpiresAt
-      });
-    }
+      setMemoryReservation(key, parseInt(item.quantity, 10), reservationExpiresAt);
+    }));
 
     return {
       success: true,
@@ -199,11 +211,13 @@ async function reserveCartStock(cartId, branchId, items, ttlSeconds = RESERVATIO
  */
 async function releaseCartReservation(cartId, branchId, items = []) {
   try {
-    for (const item of items) {
+    if (!items || items.length === 0) return;
+    const keys = items.map((item) => {
       const key = `ecp:reserve:${branchId}:${item.product_id}:${item.variant_id || 'null'}:${cartId}`;
-      await redis.del(key);
       memoryReservations.delete(key);
-    }
+      return key;
+    });
+    await redis.del(keys);
   } catch (err) {
     console.error('Error releasing cart reservation:', err);
   }

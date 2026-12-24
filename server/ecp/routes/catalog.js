@@ -13,31 +13,23 @@ const ONLINE_BRANCH_ID = parseInt(process.env.ONLINE_BRANCH_ID || '1', 10);
 router.get('/categories', async (req, res) => {
   try {
     res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-    const cacheKey = 'ecp:cache:categories';
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      try {
-        return res.json({ success: true, data: JSON.parse(cached), fromCache: true });
-      } catch (e) {}
-    }
-
-    const categories = await query(`
-      SELECT c.id, c.category_name, c.slug, c.description, c.image_url,
-             COUNT(DISTINCT p.id) AS products_count
-      FROM product_categories c
-      LEFT JOIN products p ON p.category_id = c.id 
-                          AND p.status = 'active' 
-                          AND p.is_ecom_listed = true
-                          AND EXISTS (
-                            SELECT 1 FROM inventory_balances ib 
-                            WHERE ib.product_id = p.id AND ib.branch_id = $1 AND ib.available_qty > 0
-                          )
-      WHERE c.status = 'active'
-      GROUP BY c.id
-      ORDER BY c.display_order ASC, c.category_name ASC
-    `, [ONLINE_BRANCH_ID]);
-
-    await redis.setex(cacheKey, 300, JSON.stringify(categories));
+    const categories = await redis.getOrSet('ecp:cache:categories', 300, async () => {
+      return query(`
+        SELECT c.id, c.category_name, c.slug, c.description, c.image_url,
+               COUNT(DISTINCT p.id) AS products_count
+        FROM product_categories c
+        LEFT JOIN products p ON p.category_id = c.id 
+                            AND p.status = 'active' 
+                            AND p.is_ecom_listed = true
+                            AND EXISTS (
+                              SELECT 1 FROM inventory_balances ib 
+                              WHERE ib.product_id = p.id AND ib.branch_id = $1 AND ib.available_qty > 0
+                            )
+        WHERE c.status = 'active'
+        GROUP BY c.id
+        ORDER BY c.display_order ASC, c.category_name ASC
+      `, [ONLINE_BRANCH_ID]);
+    });
     return res.json({ success: true, data: categories });
   } catch (err) {
     console.error('ECP categories error:', err);
@@ -148,37 +140,68 @@ router.get('/', async (req, res) => {
 
     // Parallelize count query and product query for faster response
     const countSql = `
-      SELECT COUNT(DISTINCT p.id) AS total
+      SELECT COUNT(*) AS total
       FROM products p
       LEFT JOIN product_categories c ON c.id = p.category_id
       ${whereSql}
     `;
 
-    // Products list with calculated available stock (omits gallery_images, barcode, created_at, product_code)
+    // CTE pagination: filter & paginate first, then aggregate stock & variants only for the page rows
     const dataSql = `
-      SELECT p.id,
-             p.product_name,
-             p.slug,
-             p.brand,
-             p.selling_price,
-             p.sale_price,
-             COALESCE(p.sale_price, p.selling_price) AS effective_price,
-             p.featured_image,
-             p.is_featured,
-             p.rating_count,
-             p.average_rating,
-             c.id AS category_id,
-             c.category_name,
-             c.slug AS category_slug,
-             COALESCE((SELECT SUM(ib2.available_qty) FROM inventory_balances ib2 WHERE ib2.product_id = p.id AND ib2.branch_id = $1), 0) AS total_stock,
-             COUNT(DISTINCT v.id) AS variants_count
-      FROM products p
-      LEFT JOIN product_categories c ON c.id = p.category_id
-      LEFT JOIN product_variants v ON v.product_id = p.id AND v.status = 'active'
-      ${whereSql}
-      GROUP BY p.id, c.id, c.category_name, c.slug
-      ORDER BY ${orderSql}
-      LIMIT ${limitNum} OFFSET ${offset}
+      WITH page_products AS (
+        SELECT p.id,
+               p.product_name,
+               p.slug,
+               p.brand,
+               p.selling_price,
+               p.sale_price,
+               COALESCE(p.sale_price, p.selling_price) AS effective_price,
+               p.featured_image,
+               p.is_featured,
+               p.rating_count,
+               p.average_rating,
+               p.total_sold,
+               c.id AS category_id,
+               c.category_name,
+               c.slug AS category_slug
+        FROM products p
+        LEFT JOIN product_categories c ON c.id = p.category_id
+        ${whereSql}
+        ORDER BY ${orderSql}
+        LIMIT ${limitNum} OFFSET ${offset}
+      )
+      SELECT pp.id,
+             pp.product_name,
+             pp.slug,
+             pp.brand,
+             pp.selling_price,
+             pp.sale_price,
+             pp.effective_price,
+             pp.featured_image,
+             pp.is_featured,
+             pp.rating_count,
+             pp.average_rating,
+             pp.category_id,
+             pp.category_name,
+             pp.category_slug,
+             COALESCE(st.total_stock, 0) AS total_stock,
+             COALESCE(vc.variants_count, 0) AS variants_count
+      FROM page_products pp
+      LEFT JOIN (
+        SELECT ib2.product_id, SUM(ib2.available_qty) AS total_stock
+        FROM inventory_balances ib2
+        WHERE ib2.branch_id = $1
+          AND ib2.product_id IN (SELECT id FROM page_products)
+        GROUP BY ib2.product_id
+      ) st ON st.product_id = pp.id
+      LEFT JOIN (
+        SELECT v.product_id, COUNT(*) AS variants_count
+        FROM product_variants v
+        WHERE v.status = 'active'
+          AND v.product_id IN (SELECT id FROM page_products)
+        GROUP BY v.product_id
+      ) vc ON vc.product_id = pp.id
+      ORDER BY ${orderSql.replace(/\bp\./g, 'pp.')}
     `;
 
     const [[countResult], products] = await Promise.all([
@@ -239,21 +262,14 @@ router.get('/', async (req, res) => {
 router.get('/store-settings', async (req, res) => {
   try {
     res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-    const cacheKey = 'ecp:cache:store-settings';
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      try {
-        return res.json({ success: true, data: JSON.parse(cached), fromCache: true });
-      } catch (e) {}
-    }
-
-    const result = await query('SELECT key, value, label FROM store_settings');
-    const settingsMap = {};
-    (result.rows || result).forEach(row => {
-      settingsMap[row.key] = row.value;
+    const settingsMap = await redis.getOrSet('ecp:cache:store-settings', 600, async () => {
+      const result = await query('SELECT key, value, label FROM store_settings');
+      const map = {};
+      (result.rows || result).forEach(row => {
+        map[row.key] = row.value;
+      });
+      return map;
     });
-
-    await redis.setex(cacheKey, 600, JSON.stringify(settingsMap));
     return res.json({ success: true, data: settingsMap });
   } catch (err) {
     console.error('ECP store-settings fetch error:', err);
@@ -278,23 +294,16 @@ router.get('/store-settings', async (req, res) => {
 router.get('/branches', async (req, res) => {
   try {
     res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-    const cacheKey = 'ecp:cache:branches';
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      try {
-        return res.json({ success: true, data: JSON.parse(cached), fromCache: true });
-      } catch (e) {}
-    }
-
-    const branches = await query(
-      `SELECT id, branch_code, branch_name, branch_type, address, city, phone,
-              google_maps_url, working_hours, display_order
-       FROM branches
-       WHERE status = 'active' AND (show_in_store = true OR show_in_store IS NULL)
-       ORDER BY display_order ASC, id ASC`
-    );
-    const data = branches.rows || branches;
-    await redis.setex(cacheKey, 600, JSON.stringify(data));
+    const data = await redis.getOrSet('ecp:cache:branches', 600, async () => {
+      const branches = await query(
+        `SELECT id, branch_code, branch_name, branch_type, address, city, phone,
+                google_maps_url, working_hours, display_order
+         FROM branches
+         WHERE status = 'active' AND (show_in_store = true OR show_in_store IS NULL)
+         ORDER BY display_order ASC, id ASC`
+      );
+      return branches.rows || branches;
+    });
     return res.json({ success: true, data });
   } catch (err) {
     console.error('ECP branches fetch error:', err);
@@ -309,65 +318,61 @@ router.get('/branches', async (req, res) => {
 router.get('/:slug', async (req, res) => {
   try {
     const { slug } = req.params;
-    const cacheKey = `ecp:cache:product:${slug}`;
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-      return res.json({ success: true, data: JSON.parse(cached), cached: true });
-    }
+    const payload = await redis.getOrSet(`ecp:cache:product:${slug}`, 120, async () => {
+      // Check slug or ID
+      const isId = /^\d+$/.test(slug);
+      const whereCondition = isId ? 'p.id = $2' : 'p.slug = $2';
 
-    // Check slug or ID
-    const isId = /^\d+$/.test(slug);
-    const whereCondition = isId ? 'p.id = $2' : 'p.slug = $2';
+      const [product] = await query(
+        `SELECT p.*,
+                c.category_name,
+                c.slug AS category_slug,
+                COALESCE(p.sale_price, p.selling_price) AS effective_price,
+                COALESCE(ib_base.available_qty, 0) AS base_stock
+         FROM products p
+         LEFT JOIN product_categories c ON c.id = p.category_id
+         LEFT JOIN inventory_balances ib_base ON ib_base.product_id = p.id
+                                             AND ib_base.variant_id IS NULL
+                                             AND ib_base.branch_id = $1
+         WHERE ${whereCondition} AND p.status = 'active'`,
+        [ONLINE_BRANCH_ID, isId ? parseInt(slug, 10) : slug]
+      );
 
-    const [product] = await query(
-      `SELECT p.*,
-              c.category_name,
-              c.slug AS category_slug,
-              COALESCE(p.sale_price, p.selling_price) AS effective_price,
-              COALESCE(ib_base.available_qty, 0) AS base_stock
-       FROM products p
-       LEFT JOIN product_categories c ON c.id = p.category_id
-       LEFT JOIN inventory_balances ib_base ON ib_base.product_id = p.id
-                                           AND ib_base.variant_id IS NULL
-                                           AND ib_base.branch_id = $1
-       WHERE ${whereCondition} AND p.status = 'active'`,
-      [ONLINE_BRANCH_ID, isId ? parseInt(slug, 10) : slug]
-    );
+      if (!product) return null;
 
-    if (!product) {
+      // Query variants with branch-level inventory
+      const variants = await query(
+        `SELECT v.*,
+                COALESCE(ib.available_qty, $3) AS available_qty
+         FROM product_variants v
+         LEFT JOIN inventory_balances ib ON ib.product_id = v.product_id
+                                        AND ib.variant_id = v.id
+                                        AND ib.branch_id = $1
+         WHERE v.product_id = $2 AND v.status = 'active'
+         ORDER BY v.id ASC`,
+        [ONLINE_BRANCH_ID, product.id, product.base_stock]
+      );
+
+      const colors = [...new Set(variants.map((v) => v.color).filter(Boolean))];
+      const sizes = [...new Set(variants.map((v) => v.size).filter(Boolean))];
+
+      // Compute total available stock
+      const totalStock = variants.length > 0
+        ? variants.reduce((sum, v) => sum + parseInt(v.available_qty || 0, 10), 0)
+        : parseInt(product.base_stock, 10);
+
+      return {
+        ...product,
+        total_stock: totalStock,
+        variants,
+        colors,
+        sizes
+      };
+    });
+
+    if (!payload) {
       return res.status(404).json({ success: false, message: 'Product not found' });
     }
-
-    // Query variants with branch-level inventory
-    const variants = await query(
-      `SELECT v.*,
-              COALESCE(ib.available_qty, $3) AS available_qty
-       FROM product_variants v
-       LEFT JOIN inventory_balances ib ON ib.product_id = v.product_id
-                                      AND ib.variant_id = v.id
-                                      AND ib.branch_id = $1
-       WHERE v.product_id = $2 AND v.status = 'active'
-       ORDER BY v.id ASC`,
-      [ONLINE_BRANCH_ID, product.id, product.base_stock]
-    );
-
-    const colors = [...new Set(variants.map((v) => v.color).filter(Boolean))];
-    const sizes = [...new Set(variants.map((v) => v.size).filter(Boolean))];
-
-    // Compute total available stock
-    const totalStock = variants.length > 0
-      ? variants.reduce((sum, v) => sum + parseInt(v.available_qty || 0, 10), 0)
-      : parseInt(product.base_stock, 10);
-
-    const payload = {
-      ...product,
-      total_stock: totalStock,
-      variants,
-      colors,
-      sizes
-    };
-    await redis.setex(cacheKey, 120, JSON.stringify(payload));
 
     res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     return res.json({

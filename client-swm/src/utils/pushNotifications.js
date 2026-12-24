@@ -1,5 +1,3 @@
-import { initializeApp, getApps } from 'firebase/app';
-import { getMessaging, getToken, onMessage, isSupported } from 'firebase/messaging';
 import api from '../api';
 
 const firebaseConfig = {
@@ -15,6 +13,25 @@ const VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY || "BHkj5Yaub3nKoMaxB-
 
 let app = null;
 let messaging = null;
+let firebaseModulesPromise = null;
+
+// Lazily load Firebase SDK only when push notifications are actually needed
+async function loadFirebaseModules() {
+  if (!firebaseModulesPromise) {
+    firebaseModulesPromise = Promise.all([
+      import('firebase/app'),
+      import('firebase/messaging')
+    ]).then(([appMod, msgMod]) => ({
+      initializeApp: appMod.initializeApp,
+      getApps: appMod.getApps,
+      getMessaging: msgMod.getMessaging,
+      getToken: msgMod.getToken,
+      onMessage: msgMod.onMessage,
+      isSupported: msgMod.isSupported
+    }));
+  }
+  return firebaseModulesPromise;
+}
 
 export async function getMessagingInstance() {
   if (typeof window === 'undefined') return null;
@@ -22,6 +39,7 @@ export async function getMessagingInstance() {
     return null;
   }
 
+  const { initializeApp, getApps, getMessaging, isSupported } = await loadFirebaseModules();
   const supported = await isSupported().catch(() => false);
   if (!supported) {
     return null;
@@ -122,6 +140,7 @@ export async function requestNotificationPermission() {
     }
 
     // 2. Check if Firebase Messaging is supported in this browser environment
+    const { initializeApp, getApps, getMessaging, getToken, isSupported } = await loadFirebaseModules();
     const supported = await isSupported().catch((err) => {
       console.warn('isSupported check error:', err);
       return false;
@@ -223,6 +242,7 @@ export async function onForegroundMessage(callback) {
     const messagingInstance = await getMessagingInstance();
     if (!messagingInstance) return () => {};
 
+    const { onMessage } = await loadFirebaseModules();
     return onMessage(messagingInstance, (payload) => {
       console.log('📬 [Foreground Push]:', payload);
       if (typeof callback === 'function') {

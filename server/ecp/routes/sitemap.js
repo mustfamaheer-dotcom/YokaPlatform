@@ -32,34 +32,28 @@ router.get('/sitemap.xml', async (req, res) => {
 
     const baseUrl = process.env.PUBLIC_STORE_URL || 'https://yokastore.runasp.net';
 
-    // 1. Fetch active categories
-    let categories = [];
-    try {
-      const catRes = await query(
+    // Fetch active categories and products in parallel
+    const [categories, products] = await Promise.all([
+      query(
         `SELECT id, category_name, slug, updated_at
          FROM product_categories
          WHERE status = 'active'
          ORDER BY id ASC`
-      );
-      categories = catRes.rows || catRes || [];
-    } catch (e) {
-      console.warn('Sitemap category query warning:', e.message);
-    }
-
-    // 2. Fetch active products with images
-    let products = [];
-    try {
-      const prodRes = await query(
+      ).then((r) => r.rows || r || []).catch((e) => {
+        console.warn('Sitemap category query warning:', e.message);
+        return [];
+      }),
+      query(
         `SELECT id, slug, product_name, featured_image, updated_at, created_at
          FROM products
          WHERE status = 'active' AND is_ecom_listed = true
          ORDER BY updated_at DESC
          LIMIT 2000`
-      );
-      products = prodRes.rows || prodRes || [];
-    } catch (e) {
-      console.warn('Sitemap product query warning:', e.message);
-    }
+      ).then((r) => r.rows || r || []).catch((e) => {
+        console.warn('Sitemap product query warning:', e.message);
+        return [];
+      })
+    ]);
 
     const todayIso = new Date().toISOString().split('T')[0];
 

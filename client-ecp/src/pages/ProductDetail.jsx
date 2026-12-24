@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { Row, Col, Typography, Button, Tag, Space, Breadcrumb, Spin, App, Segmented, Grid } from 'antd';
 import {
@@ -26,7 +26,7 @@ import { trackProductView } from '../services/tracker';
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
 
-export default function ProductDetail({ onAddToCart }) {
+export default function ProductDetail({ onAddToCart, storeSettings }) {
   const { message } = App.useApp();
   const { slug } = useParams();
   const [product, setProduct] = useState(null);
@@ -44,28 +44,87 @@ export default function ProductDetail({ onAddToCart }) {
   // Selected variant state (single mode)
   const [selectedColor, setSelectedColor] = useState(null);
   const [selectedSize, setSelectedSize] = useState(null);
-  const [selectedVariant, setSelectedVariant] = useState(null);
   const [quantity, setQuantity] = useState(1);
   const [displayImage, setDisplayImage] = useState(null);
 
   // Multi-size selection state: { [variantId]: qty }
   const [multiQuantities, setMultiQuantities] = useState({});
   const [relatedProducts, setRelatedProducts] = useState([]);
-  const [contactWhatsApp, setContactWhatsApp] = useState('01000000000');
+  const [fallbackWhatsApp, setFallbackWhatsApp] = useState('01000000000');
+  const contactWhatsApp = storeSettings?.contact_whatsapp || fallbackWhatsApp;
 
   useEffect(() => {
+    let cancelled = false;
+    const fetchProductDetails = async () => {
+      setLoading(true);
+      try {
+        const res = await api.get(`/api/ecp/catalog/${slug}`);
+        if (cancelled) return;
+        if (res.data.success) {
+          const prod = res.data.data;
+          setProduct(prod);
+          trackProductView(prod);
+
+          // Fetch related products from same category (cached & deduplicated by api.js)
+          if (prod.category_id) {
+            api.get('/api/ecp/catalog', { params: { category_id: prod.category_id, limit: 5 } })
+              .then((r) => {
+                if (cancelled) return;
+                if (r.data?.success) {
+                  const list = (r.data.data || [])
+                    .filter((p) => p.id !== prod.id && (parseInt(p.total_stock, 10) || 0) > 0)
+                    .slice(0, 4);
+                  setRelatedProducts(list);
+                }
+              })
+              .catch(() => {});
+          }
+
+          // Pre-select first variant if available
+          if (prod.variants && prod.variants.length > 0) {
+            const first = prod.variants[0];
+            setSelectedColor(first.color || null);
+            setSelectedSize(first.size || null);
+
+            const firstImg = (first.color && prod.variants.find((v) => v.color === first.color && v.image_url)?.image_url)
+              || first.image_url
+              || prod.featured_image
+              || yokaLogo;
+            setDisplayImage(firstImg);
+
+            // Initialize multi-quantities mapping
+            const initialMulti = {};
+            prod.variants.forEach((v) => {
+              initialMulti[v.id] = 0;
+            });
+            setMultiQuantities(initialMulti);
+          } else {
+            setSelectedColor(null);
+            setSelectedSize(null);
+            setDisplayImage(prod.featured_image || yokaLogo);
+          }
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
     fetchProductDetails();
+    return () => { cancelled = true; };
   }, [slug]);
 
   useEffect(() => {
+    if (storeSettings?.contact_whatsapp) return;
     api.get('/api/ecp/catalog/store-settings')
       .then((res) => {
         if (res.data?.success && res.data?.data?.contact_whatsapp) {
-          setContactWhatsApp(res.data.data.contact_whatsapp);
+          setFallbackWhatsApp(res.data.data.contact_whatsapp);
         }
       })
       .catch(() => {});
-  }, []);
+  }, [storeSettings?.contact_whatsapp]);
 
   useEffect(() => {
     if (!ctaContainerRef.current) return;
@@ -79,88 +138,33 @@ export default function ProductDetail({ onAddToCart }) {
     return () => observer.disconnect();
   }, [product, orderMode]);
 
-  // Helper to find image for a specific color
-  const getColorImage = (colorName) => {
-    if (!colorName || !product?.variants) return null;
-    const match = product.variants.find((v) => v.color === colorName && v.image_url);
-    return match?.image_url || null;
-  };
-
-  const fetchProductDetails = async () => {
-    setLoading(true);
-    try {
-      const res = await api.get(`/api/ecp/catalog/${slug}`);
-      if (res.data.success) {
-        const prod = res.data.data;
-        setProduct(prod);
-        trackProductView(prod);
-
-        // Fetch related products from same category
-        if (prod.category_id) {
-          api.get('/api/ecp/catalog', { params: { category_id: prod.category_id, limit: 5 } })
-            .then((r) => {
-              if (r.data?.success) {
-                const list = (r.data.data || [])
-                  .filter((p) => p.id !== prod.id && (parseInt(p.total_stock, 10) || 0) > 0)
-                  .slice(0, 4);
-                setRelatedProducts(list);
-              }
-            })
-            .catch(() => {});
-        }
-
-        // Pre-select first variant if available
-        if (prod.variants && prod.variants.length > 0) {
-          const first = prod.variants[0];
-          setSelectedColor(first.color || null);
-          setSelectedSize(first.size || null);
-          setSelectedVariant(first);
-
-          const firstImg = (first.color && prod.variants.find(v => v.color === first.color && v.image_url)?.image_url) 
-            || first.image_url 
-            || prod.featured_image 
-            || yokaLogo;
-          setDisplayImage(firstImg);
-
-          // Initialize multi-quantities mapping
-          const initialMulti = {};
-          prod.variants.forEach((v) => {
-            initialMulti[v.id] = 0;
-          });
-          setMultiQuantities(initialMulti);
-        } else {
-          setDisplayImage(prod.featured_image || yokaLogo);
+  // O(1) color->image map built once per product
+  const colorImageMap = useMemo(() => {
+    const map = new Map();
+    if (Array.isArray(product?.variants)) {
+      for (const v of product.variants) {
+        if (v.color && v.image_url && !map.has(v.color)) {
+          map.set(v.color, v.image_url);
         }
       }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
     }
-  };
+    return map;
+  }, [product?.variants]);
 
-  // When color or size changes, resolve selected variant
-  useEffect(() => {
-    if (!product?.variants || product.variants.length === 0) return;
+  const getColorImage = useCallback((colorName) => {
+    if (!colorName) return null;
+    return colorImageMap.get(colorName) || null;
+  }, [colorImageMap]);
 
-    const matched = product.variants.find(
-      (v) => (!selectedColor || v.color === selectedColor) && (!selectedSize || v.size === selectedSize)
+  // Derive selected variant during render instead of redundant useState + useEffect
+  const selectedVariant = useMemo(() => {
+    if (!product?.variants || product.variants.length === 0) return null;
+    return (
+      product.variants.find(
+        (v) => (!selectedColor || v.color === selectedColor) && (!selectedSize || v.size === selectedSize)
+      ) || product.variants[0]
     );
-    setSelectedVariant(matched || product.variants[0]);
-  }, [selectedColor, selectedSize, product]);
-
-  // When selectedColor changes, update displayed image if a color image exists
-  useEffect(() => {
-    if (!product) return;
-    if (selectedColor) {
-      const colorImg = getColorImage(selectedColor);
-      if (colorImg) {
-        setDisplayImage(colorImg);
-      } else if (product.featured_image) {
-        setDisplayImage(product.featured_image);
-      }
-    }
-  }, [selectedColor, product]);
+  }, [product?.variants, selectedColor, selectedSize]);
 
   // Extract distinct images for gallery thumbnails
   const galleryItems = React.useMemo(() => {
@@ -220,22 +224,22 @@ export default function ProductDetail({ onAddToCart }) {
     return items;
   }, [product]);
 
-  const handleSelectThumbnail = (item) => {
+  const handleSelectThumbnail = useCallback((item) => {
     setDisplayImage(item.url);
     if (item.color) {
       setSelectedColor(item.color);
     }
-  };
+  }, []);
 
-  const handleColorChange = (c) => {
+  const handleColorChange = useCallback((c) => {
     setSelectedColor(c);
-    const colorImg = getColorImage(c);
+    const colorImg = colorImageMap.get(c);
     if (colorImg) {
       setDisplayImage(colorImg);
-    } else if (product.featured_image) {
+    } else if (product?.featured_image) {
       setDisplayImage(product.featured_image);
     }
-  };
+  }, [colorImageMap, product?.featured_image]);
 
   const availableStock = selectedVariant
     ? parseInt(selectedVariant.available_qty || 0, 10)
@@ -251,7 +255,7 @@ export default function ProductDetail({ onAddToCart }) {
   const price = basePrice + modifier;
 
   // Single item add to cart
-  const handleAdd = (e) => {
+  const handleAdd = useCallback((e) => {
     if (availableStock <= 0) {
       return message.warning('عذراً، هذا المقاس/اللون غير متوفر في المخزون حالياً');
     }
@@ -266,10 +270,10 @@ export default function ProductDetail({ onAddToCart }) {
       quantity,
       _triggerPos: triggerPos
     });
-  };
+  }, [availableStock, message, onAddToCart, product, selectedVariant, quantity]);
 
   // Multi-size bulk add to cart
-  const handleMultiAdd = async (e) => {
+  const handleMultiAdd = useCallback(async (e) => {
     const selectedEntries = Object.entries(multiQuantities).filter(([_, qty]) => qty > 0);
     if (selectedEntries.length === 0) {
       return message.warning('يرجى اختيار كمية لمقاس واحد على الأقل');
@@ -292,17 +296,96 @@ export default function ProductDetail({ onAddToCart }) {
 
     const totalAdded = selectedEntries.reduce((sum, [_, q]) => sum + q, 0);
     message.success(`تمت إضافة ${totalAdded} قطعة بمقاسات مختلفة إلى السلة!`);
-  };
+  }, [multiQuantities, message, onAddToCart, product]);
 
-  const updateMultiQty = (variantId, delta, maxStock) => {
+  const updateMultiQty = useCallback((variantId, delta, maxStock) => {
     setMultiQuantities((prev) => {
       const current = prev[variantId] || 0;
       const next = Math.max(0, Math.min(maxStock, current + delta));
       return { ...prev, [variantId]: next };
     });
-  };
+  }, []);
 
   const totalMultiPieces = Object.values(multiQuantities).reduce((a, b) => a + b, 0);
+
+  const combinedSchema = useMemo(() => {
+    if (!product) return null;
+    const currentUrl = typeof window !== 'undefined' ? window.location.href : `https://yokastore.runasp.net/product/${product.slug || product.id}`;
+    const prodImg = product.featured_image || 'https://yokastore.runasp.net/yokaStoreTransparent.png';
+    const fullImg = prodImg.startsWith('/') ? `https://yokastore.runasp.net${prodImg}` : prodImg;
+
+    const productSchema = {
+      '@context': 'https://schema.org/',
+      '@type': 'Product',
+      'name': product.product_name,
+      'image': [fullImg],
+      'description': product.description || `تسوق ${product.product_name} بجودة استثنائية وسعر مميز من يوكا ستور مصر مع شحن سريع ومعاينة قبل الاستلام.`,
+      'sku': product.product_code || String(product.id),
+      'brand': {
+        '@type': 'Brand',
+        'name': product.brand || 'Yoka Store'
+      },
+      'offers': {
+        '@type': 'Offer',
+        'url': currentUrl,
+        'priceCurrency': 'EGP',
+        'price': price,
+        'availability': availableStock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+        'itemCondition': 'https://schema.org/NewCondition',
+        'seller': {
+          '@type': 'Organization',
+          'name': 'Yoka Store'
+        }
+      }
+    };
+
+    const breadcrumbSchema = {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      'itemListElement': [
+        {
+          '@type': 'ListItem',
+          'position': 1,
+          'name': 'الرئيسية',
+          'item': 'https://yokastore.runasp.net/'
+        },
+        {
+          '@type': 'ListItem',
+          'position': 2,
+          'name': 'الكتالوج',
+          'item': 'https://yokastore.runasp.net/catalog'
+        },
+        ...(product.category_name
+          ? [
+              {
+                '@type': 'ListItem',
+                'position': 3,
+                'name': product.category_name,
+                'item': `https://yokastore.runasp.net/catalog?category_id=${product.category_id}`
+              },
+              {
+                '@type': 'ListItem',
+                'position': 4,
+                'name': product.product_name,
+                'item': currentUrl
+              }
+            ]
+          : [
+              {
+                '@type': 'ListItem',
+                'position': 3,
+                'name': product.product_name,
+                'item': currentUrl
+              }
+            ])
+      ]
+    };
+
+    return {
+      '@context': 'https://schema.org',
+      '@graph': [productSchema, breadcrumbSchema]
+    };
+  }, [product, price, availableStock]);
 
   if (loading) {
     return (
@@ -325,82 +408,6 @@ export default function ProductDetail({ onAddToCart }) {
   }
 
   const hasMultipleVariants = product.variants && product.variants.length > 1;
-
-  const currentUrl = typeof window !== 'undefined' ? window.location.href : `https://yokastore.runasp.net/product/${product.slug || product.id}`;
-  const prodImg = product.featured_image || 'https://yokastore.runasp.net/yokaStoreTransparent.png';
-  const fullImg = prodImg.startsWith('/') ? `https://yokastore.runasp.net${prodImg}` : prodImg;
-
-  const productSchema = {
-    '@context': 'https://schema.org/',
-    '@type': 'Product',
-    'name': product.product_name,
-    'image': [fullImg],
-    'description': product.description || `تسوق ${product.product_name} بجودة استثنائية وسعر مميز من يوكا ستور مصر مع شحن سريع ومعاينة قبل الاستلام.`,
-    'sku': product.product_code || String(product.id),
-    'brand': {
-      '@type': 'Brand',
-      'name': product.brand || 'Yoka Store'
-    },
-    'offers': {
-      '@type': 'Offer',
-      'url': currentUrl,
-      'priceCurrency': 'EGP',
-      'price': price,
-      'availability': availableStock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-      'itemCondition': 'https://schema.org/NewCondition',
-      'seller': {
-        '@type': 'Organization',
-        'name': 'Yoka Store'
-      }
-    }
-  };
-
-  const breadcrumbSchema = {
-    '@context': 'https://schema.org',
-    '@type': 'BreadcrumbList',
-    'itemListElement': [
-      {
-        '@type': 'ListItem',
-        'position': 1,
-        'name': 'الرئيسية',
-        'item': 'https://yokastore.runasp.net/'
-      },
-      {
-        '@type': 'ListItem',
-        'position': 2,
-        'name': 'الكتالوج',
-        'item': 'https://yokastore.runasp.net/catalog'
-      },
-      ...(product.category_name
-        ? [
-            {
-              '@type': 'ListItem',
-              'position': 3,
-              'name': product.category_name,
-              'item': `https://yokastore.runasp.net/catalog?category_id=${product.category_id}`
-            },
-            {
-              '@type': 'ListItem',
-              'position': 4,
-              'name': product.product_name,
-              'item': currentUrl
-            }
-          ]
-        : [
-            {
-              '@type': 'ListItem',
-              'position': 3,
-              'name': product.product_name,
-              'item': currentUrl
-            }
-          ])
-    ]
-  };
-
-  const combinedSchema = {
-    '@context': 'https://schema.org',
-    '@graph': [productSchema, breadcrumbSchema]
-  };
 
   return (
     <div className="fade-in" style={{ maxWidth: 1100, margin: '0 auto', paddingBottom: 60 }}>
@@ -528,7 +535,7 @@ export default function ProductDetail({ onAddToCart }) {
                       alignItems: 'center',
                       justifyContent: 'center',
                       position: 'relative',
-                      transition: 'all 0.2s ease'
+                      transition: 'border-color 0.2s ease, box-shadow 0.2s ease'
                     }}
                   >
                     <img

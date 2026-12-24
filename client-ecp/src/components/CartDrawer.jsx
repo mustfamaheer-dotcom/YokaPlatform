@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Drawer, Button, Progress, Space, Typography, Popconfirm, Empty, App, Grid } from 'antd';
 import {
@@ -6,42 +6,46 @@ import {
   DeleteOutlined,
   PlusOutlined,
   MinusOutlined,
-  ArrowLeftOutlined,
-  CarOutlined
+  ArrowLeftOutlined
 } from '@ant-design/icons';
 import { Truck } from 'lucide-react';
 import api from '../api';
 import yokaLogo from '../assets/yokaStoreTransparent.png';
 
-const { Text, Title } = Typography;
+const { Text } = Typography;
 const { useBreakpoint } = Grid;
 
-export default function CartDrawer({ visible, onClose, cart, setCart, onRefreshCart }) {
+const recomputeCart = (prev, items) => {
+  const itemsCount = items.reduce((sum, it) => sum + (parseInt(it.quantity, 10) || 0), 0);
+  const nextSubtotal = items.reduce((sum, it) => sum + (parseFloat(it.line_total) || 0), 0);
+  return { ...prev, items, items_count: itemsCount, subtotal: nextSubtotal };
+};
+
+function CartDrawer({ visible, onClose, cart, setCart, onRefreshCart }) {
   const { message } = App.useApp();
   const navigate = useNavigate();
   const screens = useBreakpoint();
   const isMobile = screens.xs || (screens.sm === false && screens.md === false);
+  const cartRef = useRef(cart);
+  cartRef.current = cart;
 
   const subtotal = cart?.subtotal || 0;
   const freeShippingThreshold = 1500;
   const diff = Math.max(0, freeShippingThreshold - subtotal);
   const progressPct = Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100));
 
-  const recomputeCart = (items) => {
-    const itemsCount = items.reduce((sum, it) => sum + (parseInt(it.quantity, 10) || 0), 0);
-    const nextSubtotal = items.reduce((sum, it) => sum + (parseFloat(it.line_total) || 0), 0);
-    return { ...cart, items, items_count: itemsCount, subtotal: nextSubtotal };
-  };
-
-  const handleUpdateQty = async (itemId, newQty) => {
-    const prevCart = cart;
-    if (setCart && cart?.items) {
-      const nextItems = cart.items.map((it) =>
-        it.item_id === itemId
-          ? { ...it, quantity: newQty, line_total: (parseFloat(it.unit_price) || 0) * newQty }
-          : it
-      );
-      setCart(recomputeCart(nextItems));
+  const handleUpdateQty = useCallback(async (itemId, newQty) => {
+    const prevCart = cartRef.current;
+    if (setCart) {
+      setCart((prev) => {
+        if (!prev?.items) return prev;
+        const nextItems = prev.items.map((it) =>
+          it.item_id === itemId
+            ? { ...it, quantity: newQty, line_total: (parseFloat(it.unit_price) || 0) * newQty }
+            : it
+        );
+        return recomputeCart(prev, nextItems);
+      });
     }
     try {
       const res = await api.put(`/api/ecp/cart/items/${itemId}`, { quantity: newQty });
@@ -52,13 +56,16 @@ export default function CartDrawer({ visible, onClose, cart, setCart, onRefreshC
       if (setCart) setCart(prevCart);
       message.error(err.response?.data?.message || 'فشل تحديث الكمية');
     }
-  };
+  }, [setCart, message]);
 
-  const handleDeleteItem = async (itemId) => {
-    const prevCart = cart;
-    if (setCart && cart?.items) {
-      const nextItems = cart.items.filter((it) => it.item_id !== itemId);
-      setCart(recomputeCart(nextItems));
+  const handleDeleteItem = useCallback(async (itemId) => {
+    const prevCart = cartRef.current;
+    if (setCart) {
+      setCart((prev) => {
+        if (!prev?.items) return prev;
+        const nextItems = prev.items.filter((it) => it.item_id !== itemId);
+        return recomputeCart(prev, nextItems);
+      });
     }
     try {
       const res = await api.delete(`/api/ecp/cart/items/${itemId}`);
@@ -70,10 +77,10 @@ export default function CartDrawer({ visible, onClose, cart, setCart, onRefreshC
       if (setCart) setCart(prevCart);
       message.error('فشل حذف الصنف');
     }
-  };
+  }, [setCart, message]);
 
-  const handleClearCart = async () => {
-    const prevCart = cart;
+  const handleClearCart = useCallback(async () => {
+    const prevCart = cartRef.current;
     if (setCart) {
       setCart({ items: [], items_count: 0, subtotal: 0 });
     }
@@ -84,12 +91,12 @@ export default function CartDrawer({ visible, onClose, cart, setCart, onRefreshC
       if (setCart) setCart(prevCart);
       message.error('فشل إفراغ السلة');
     }
-  };
+  }, [setCart, message]);
 
-  const handleProceedToCheckout = () => {
+  const handleProceedToCheckout = useCallback(() => {
     onClose();
     navigate('/checkout');
-  };
+  }, [onClose, navigate]);
 
   const renderCheckoutSummary = () => (
     <div style={{ padding: '12px 16px', paddingBottom: 'calc(16px + env(safe-area-inset-bottom))', background: '#FFFFFF' }}>
@@ -211,6 +218,8 @@ export default function CartDrawer({ visible, onClose, cart, setCart, onRefreshC
                 <img
                   src={item.featured_image || yokaLogo}
                   alt={item.product_name || 'صورة المنتج'}
+                  loading="lazy"
+                  decoding="async"
                   style={{
                     width: '100%',
                     height: '100%',
@@ -294,3 +303,5 @@ export default function CartDrawer({ visible, onClose, cart, setCart, onRefreshC
     </Drawer>
   );
 }
+
+export default React.memo(CartDrawer);

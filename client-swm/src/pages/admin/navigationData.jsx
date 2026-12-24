@@ -15,7 +15,8 @@ import {
   FileSpreadsheet,
   BookOpenCheck,
   Store,
-  Users
+  Users,
+  Award
 } from 'lucide-react';
 
 /**
@@ -200,26 +201,26 @@ export const NAVIGATION_CATEGORIES = [
   }
 ];
 
+const CATEGORY_MAP = new Map(NAVIGATION_CATEGORIES.map((cat) => [cat.id, cat]));
+
+const ALL_PAGES = NAVIGATION_CATEGORIES.flatMap((cat) =>
+  cat.children.map((child) => ({
+    ...child,
+    categoryId: cat.id,
+    categoryTitle: cat.title
+  }))
+);
+
 /**
- * Quick helper to lookup category by ID
+ * Quick helper to lookup category by ID (O(1) Map lookup)
  */
 export function getCategoryById(id) {
-  return NAVIGATION_CATEGORIES.find((cat) => cat.id === id);
+  return CATEGORY_MAP.get(id);
 }
 
 /**
- * Flat list of all leaf pages for quick search
+ * Flat list of all leaf pages for quick search (precomputed once)
  */
 export function getAllPages() {
-  const pages = [];
-  NAVIGATION_CATEGORIES.forEach((cat) => {
-    cat.children.forEach((child) => {
-      pages.push({
-        ...child,
-        categoryId: cat.id,
-        categoryTitle: cat.title
-      });
-    });
-  });
-  return pages;
+  return ALL_PAGES;
 }

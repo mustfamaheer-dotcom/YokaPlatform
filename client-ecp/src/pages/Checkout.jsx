@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   Row,
@@ -43,16 +43,49 @@ import { Sparkles, Truck } from 'lucide-react';
 import api from '../api';
 import { trackBeginCheckout } from '../services/tracker';
 
+const DEFAULT_PAYMENT_METHODS = [
+  {
+    id: 1,
+    method_key: 'cod',
+    name_ar: 'الدفع عند الاستلام (COD)',
+    provider: 'cash',
+    instructions: 'ادفع نقداً لمندوب الشحن عند استلام الطلب ومعاينة المنتجات',
+    requires_receipt: false
+  },
+  {
+    id: 2,
+    method_key: 'instapay',
+    name_ar: 'إنستاباي - تحويل فوري (InstaPay IPN)',
+    provider: 'instapay',
+    account_number: 'yokastore@instapay',
+    account_name: 'Yoka Store',
+    instructions: 'قم بتحويل المبلغ المطلوب عبر تطبيق إنستاباي إلى العنوان أعلاه، ثم التقط صورة إشعار نجاح التحويل وارفعه في الأسفل لتأكيد حجز طلبك فورياً.',
+    requires_receipt: true
+  },
+  {
+    id: 3,
+    method_key: 'vodafone_cash',
+    name_ar: 'فودافون كاش ومحافظ إلكترونية (Smart Wallets)',
+    provider: 'vodafone',
+    account_number: '01000000000',
+    account_name: 'يوكا ستور - محفظة فودافون كاش',
+    instructions: 'قم بتحويل المبلغ إلى رقم المحفظة أعلاه، ثم أرفق سكرين شوت لرسالة أو إشعار تأكيد التحويل في الخانة المخصصة بالأسفل.',
+    requires_receipt: true
+  }
+];
+
 const ReservationCountdown = React.memo(function ReservationCountdown({ initialSeconds = 900 }) {
+  const endTimeRef = useRef(Date.now() + initialSeconds * 1000);
   const [timeLeft, setTimeLeft] = useState(initialSeconds);
 
   useEffect(() => {
-    if (timeLeft <= 0) return;
     const interval = setInterval(() => {
-      setTimeLeft((prev) => Math.max(0, prev - 1));
+      const remaining = Math.max(0, Math.round((endTimeRef.current - Date.now()) / 1000));
+      setTimeLeft(remaining);
+      if (remaining <= 0) clearInterval(interval);
     }, 1000);
     return () => clearInterval(interval);
-  }, [timeLeft]);
+  }, []);
 
   const mins = Math.floor(timeLeft / 60);
   const rem = timeLeft % 60;
@@ -88,10 +121,20 @@ export default function Checkout({ cart, onRefreshCart }) {
   const [mobileSummaryOpen, setMobileSummaryOpen] = useState(false);
 
   useEffect(() => {
-    fetchShippingRates();
-    fetchPaymentMethods();
+    Promise.all([fetchShippingRates(), fetchPaymentMethods()]);
     trackBeginCheckout(cart);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const effectivePaymentMethods = useMemo(
+    () => (paymentMethods.length > 0 ? paymentMethods : DEFAULT_PAYMENT_METHODS),
+    [paymentMethods]
+  );
+
+  const currentPaymentMethodObj = useMemo(
+    () => effectivePaymentMethods.find((m) => m.method_key === paymentMethod),
+    [effectivePaymentMethods, paymentMethod]
+  );
 
   const fetchPaymentMethods = async () => {
     try {
@@ -485,36 +528,7 @@ export default function Checkout({ cart, onRefreshCart }) {
                 }}
                 style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 12 }}
               >
-                {(paymentMethods.length > 0 ? paymentMethods : [
-                  {
-                    id: 1,
-                    method_key: 'cod',
-                    name_ar: 'الدفع عند الاستلام (COD)',
-                    provider: 'cash',
-                    instructions: 'ادفع نقداً لمندوب الشحن عند استلام الطلب ومعاينة المنتجات',
-                    requires_receipt: false
-                  },
-                  {
-                    id: 2,
-                    method_key: 'instapay',
-                    name_ar: 'إنستاباي - تحويل فوري (InstaPay IPN)',
-                    provider: 'instapay',
-                    account_number: 'yokastore@instapay',
-                    account_name: 'Yoka Store',
-                    instructions: 'قم بتحويل المبلغ المطلوب عبر تطبيق إنستاباي إلى العنوان أعلاه، ثم التقط صورة إشعار نجاح التحويل وارفعه في الأسفل لتأكيد حجز طلبك فورياً.',
-                    requires_receipt: true
-                  },
-                  {
-                    id: 3,
-                    method_key: 'vodafone_cash',
-                    name_ar: 'فودافون كاش ومحافظ إلكترونية (Smart Wallets)',
-                    provider: 'vodafone',
-                    account_number: '01000000000',
-                    account_name: 'يوكا ستور - محفظة فودافون كاش',
-                    instructions: 'قم بتحويل المبلغ إلى رقم المحفظة أعلاه، ثم أرفق سكرين شوت لرسالة أو إشعار تأكيد التحويل في الخانة المخصصة بالأسفل.',
-                    requires_receipt: true
-                  }
-                ]).map((method) => {
+                {effectivePaymentMethods.map((method) => {
                   const isSelected = paymentMethod === method.method_key;
                   return (
                     <Radio
@@ -550,22 +564,7 @@ export default function Checkout({ cart, onRefreshCart }) {
 
               {/* Dynamic Account Details & Transfer Receipt Upload for non-COD */}
               {(() => {
-                const currentMethod = (paymentMethods.length > 0 ? paymentMethods : [
-                  {
-                    method_key: 'instapay',
-                    requires_receipt: true,
-                    account_number: 'yokastore@instapay',
-                    account_name: 'Yoka Store',
-                    instructions: 'قم بتحويل المبلغ المطلوب عبر تطبيق إنستاباي إلى العنوان أعلاه، ثم التقط صورة إشعار نجاح التحويل وارفعه في الأسفل لتأكيد حجز طلبك فورياً.'
-                  },
-                  {
-                    method_key: 'vodafone_cash',
-                    requires_receipt: true,
-                    account_number: '01000000000',
-                    account_name: 'يوكا ستور - محفظة فودافون كاش',
-                    instructions: 'قم بتحويل المبلغ إلى رقم المحفظة أعلاه، ثم أرفق سكرين شوت لرسالة أو إشعار تأكيد التحويل في الخانة المخصصة بالأسفل.'
-                  }
-                ]).find((m) => m.method_key === paymentMethod);
+                const currentMethod = currentPaymentMethodObj;
 
                 const needsReceipt = currentMethod ? currentMethod.requires_receipt : (paymentMethod !== 'cod');
                 if (!needsReceipt) return null;
@@ -669,7 +668,7 @@ export default function Checkout({ cart, onRefreshCart }) {
                             textAlign: 'center',
                             cursor: 'pointer',
                             backgroundColor: '#FFFFFF',
-                            transition: 'all 0.2s ease'
+                            transition: 'border-color 0.2s ease, background-color 0.2s ease'
                           }}
                         >
                           <CameraOutlined style={{ fontSize: 28, color: '#C8A45C', marginBottom: 8 }} />

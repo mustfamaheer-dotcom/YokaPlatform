@@ -1,16 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Flame, X, ChevronLeft } from 'lucide-react';
 
-export default function AnnouncementBar({ settings }) {
-  const [dismissed, setDismissed] = useState(false);
-
-  useEffect(() => {
-    const isClosed = sessionStorage.getItem('yoka_announcement_dismissed');
-    if (isClosed === 'true') {
-      setDismissed(true);
+function AnnouncementBar({ settings }) {
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem('yoka_announcement_dismissed') === 'true';
+    } catch (e) {
+      return false;
     }
-  }, []);
+  });
 
   const isEnabled = settings?.announcement_enabled !== 'false';
   if (!isEnabled || dismissed) return null;
@@ -50,7 +49,7 @@ export default function AnnouncementBar({ settings }) {
         position: 'relative',
         zIndex: 1001,
         borderBottom: bgType === 'gold' ? '1px solid rgba(15,23,42,0.1)' : '1px solid rgba(200, 164, 92, 0.25)',
-        transition: 'all 0.3s ease',
+        transition: 'background-color 0.3s ease, border-color 0.3s ease',
         boxShadow: '0 2px 8px rgba(0,0,0,0.15)'
       }}
     >
@@ -127,3 +126,5 @@ export default function AnnouncementBar({ settings }) {
     </div>
   );
 }
+
+export default React.memo(AnnouncementBar);

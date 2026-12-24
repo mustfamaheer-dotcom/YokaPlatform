@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, memo } from 'react';
 import { Check } from 'lucide-react';
 import { Card, Checkbox, InputNumber, Row, Col, Typography, Tag, Space, Divider, Button, Alert } from 'antd';
 import {
@@ -18,6 +18,8 @@ export const AVAILABLE_PAYMENT_METHODS = [
   { key: 'e_wallet', label: 'محفظة إلكترونية (فودافون كاش / إنستاباي)', icon: <MobileOutlined style={{ color: '#d97706' }} />, defaultAmount: 0 }
 ];
 
+const PAYMENT_METHODS_MAP = new Map(AVAILABLE_PAYMENT_METHODS.map((m) => [m.key, m]));
+
 /**
  * Reusable Multi-Tender Split Payment Component
  *
@@ -27,7 +29,7 @@ export const AVAILABLE_PAYMENT_METHODS = [
  * @param {Function} props.onChange - Callback with (breakdownArray, totalAmount)
  * @param {boolean} [props.allowZero] - Whether zero total is acceptable (e.g. for purely unpaid/credit)
  */
-export default function SplitPayment({
+const SplitPayment = memo(function SplitPayment({
   targetAmount = 0,
   value = [],
   onChange,
@@ -56,7 +58,7 @@ export default function SplitPayment({
   useEffect(() => {
     const breakdown = selectedMethods
       .map(methodKey => {
-        const meta = AVAILABLE_PAYMENT_METHODS.find(m => m.key === methodKey);
+        const meta = PAYMENT_METHODS_MAP.get(methodKey);
         const amount = parseFloat(methodAmounts[methodKey]) || 0;
         return {
           method: methodKey,
@@ -180,7 +182,7 @@ export default function SplitPayment({
         </Text>
         <Row gutter={[12, 12]}>
           {selectedMethods.map(methodKey => {
-            const meta = AVAILABLE_PAYMENT_METHODS.find(m => m.key === methodKey) || {
+            const meta = PAYMENT_METHODS_MAP.get(methodKey) || {
               label: methodKey,
               icon: <DollarCircleOutlined />
             };
@@ -262,4 +264,6 @@ export default function SplitPayment({
       </div>
     </Card>
   );
-}
+});
+
+export default SplitPayment;

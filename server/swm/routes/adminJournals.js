@@ -56,10 +56,10 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
     const expParams = [];
     let epIdx = 1;
 
-    expWhere.push(`DATE(e.expense_date) >= $${epIdx++}`);
+    expWhere.push(`e.expense_date >= $${epIdx++}::date`);
     expParams.push(startDateVal);
 
-    expWhere.push(`DATE(e.expense_date) <= $${epIdx++}`);
+    expWhere.push(`e.expense_date <= $${epIdx++}::date`);
     expParams.push(endDateVal);
 
     if (branchFilter) {
@@ -81,7 +81,214 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
       ${expWhereSql}
       ORDER BY e.expense_date DESC, e.id DESC
     `;
-    const allExpenses = await query(rawExpensesSql, expParams);
+    // Remove placeholder `allExpenses` shadow before parallel fetch (declare `let allExpenses`)
+
+    // Build all remaining SQL filters & run all 9 independent queries in parallel
+    const transWhere = [];
+    const transParams = [];
+    let tpIdx = 1;
+
+    transWhere.push(`st.transfer_date >= $${tpIdx++}::date`);
+    transParams.push(startDateVal);
+
+    transWhere.push(`st.transfer_date <= $${tpIdx++}::date`);
+    transParams.push(endDateVal);
+
+    if (branchFilter) {
+      transWhere.push(`(st.from_branch_id = $${tpIdx} OR st.to_branch_id = $${tpIdx})`);
+      transParams.push(branchFilter);
+      tpIdx++;
+    }
+
+    const transWhereSql = transWhere.length > 0 ? `WHERE ${transWhere.join(' AND ')}` : '';
+    const transfersSql = `
+      SELECT st.*,
+             fb.branch_name AS from_branch_name, fb.branch_code AS from_branch_code,
+             tb.branch_name AS to_branch_name, tb.branch_code AS to_branch_code,
+             u.full_name AS created_by_name
+      FROM stock_transfers st
+      JOIN branches fb ON fb.id = st.from_branch_id
+      JOIN branches tb ON tb.id = st.to_branch_id
+      LEFT JOIN users u ON u.id = st.created_by
+      ${transWhereSql}
+      ORDER BY st.transfer_date DESC, st.id DESC
+      LIMIT 5000
+    `;
+
+    const payWhere = [];
+    const payParams = [];
+    let ppIdx = 1;
+
+    payWhere.push(`sp.payment_date >= $${ppIdx++}::date`);
+    payParams.push(startDateVal);
+
+    payWhere.push(`sp.payment_date <= $${ppIdx++}::date`);
+    payParams.push(endDateVal);
+
+    const payWhereSql = payWhere.length > 0 ? `WHERE ${payWhere.join(' AND ')}` : '';
+    const paymentsSql = `
+      SELECT sp.*,
+             s.supplier_name, s.phone AS supplier_phone,
+             pi.invoice_number,
+             u.full_name AS recorded_by_name
+      FROM supplier_payments sp
+      JOIN suppliers s ON s.id = sp.supplier_id
+      LEFT JOIN purchase_invoices pi ON pi.id = sp.invoice_id
+      LEFT JOIN users u ON u.id = sp.recorded_by
+      ${payWhereSql}
+      ORDER BY sp.payment_date DESC, sp.id DESC
+      LIMIT 5000
+    `;
+
+    const purWhere = [];
+    const purParams = [];
+    let purIdx = 1;
+
+    purWhere.push(`pi.invoice_date >= $${purIdx++}::date`);
+    purParams.push(startDateVal);
+
+    purWhere.push(`pi.invoice_date <= $${purIdx++}::date`);
+    purParams.push(endDateVal);
+
+    if (branchFilter) {
+      purWhere.push(`pi.warehouse_branch_id = $${purIdx++}`);
+      purParams.push(branchFilter);
+    }
+
+    const purWhereSql = purWhere.length > 0 ? `WHERE ${purWhere.join(' AND ')}` : '';
+    const purchasesSql = `
+      SELECT pi.*,
+             s.supplier_name,
+             b.branch_name AS warehouse_name,
+             u.full_name AS created_by_name
+      FROM purchase_invoices pi
+      JOIN suppliers s ON s.id = pi.supplier_id
+      LEFT JOIN branches b ON b.id = pi.warehouse_branch_id
+      LEFT JOIN users u ON u.id = pi.created_by
+      ${purWhereSql}
+      ORDER BY pi.invoice_date DESC, pi.id DESC
+      LIMIT 5000
+    `;
+
+    const adjWhere = [];
+    const adjParams = [];
+    let apIdx = 1;
+
+    adjWhere.push(`sa.adjustment_date >= $${apIdx++}::date`);
+    adjParams.push(startDateVal);
+
+    adjWhere.push(`sa.adjustment_date <= $${apIdx++}::date`);
+    adjParams.push(endDateVal);
+
+    if (branchFilter) {
+      adjWhere.push(`sa.branch_id = $${apIdx++}`);
+      adjParams.push(branchFilter);
+    }
+
+    const adjWhereSql = adjWhere.length > 0 ? `WHERE ${adjWhere.join(' AND ')}` : '';
+    const adjustmentsSql = `
+      SELECT sa.*,
+             b.branch_name, b.branch_code,
+             u.full_name AS created_by_name,
+             au.full_name AS approved_by_name
+      FROM stock_adjustments sa
+      JOIN branches b ON b.id = sa.branch_id
+      LEFT JOIN users u ON u.id = sa.created_by
+      LEFT JOIN users au ON au.id = sa.approved_by
+      ${adjWhereSql}
+      ORDER BY sa.adjustment_date DESC, sa.id DESC
+      LIMIT 5000
+    `;
+
+    const cashWhere = [];
+    const cashParams = [];
+    let cpIdx = 1;
+
+    cashWhere.push(`ct.requested_at >= $${cpIdx++}::date`);
+    cashParams.push(startDateVal);
+
+    cashWhere.push(`ct.requested_at < ($${cpIdx++}::date + INTERVAL '1 day')`);
+    cashParams.push(endDateVal);
+
+    if (branchFilter) {
+      cashWhere.push(`(ct.from_branch_id = $${cpIdx} OR ct.to_branch_id = $${cpIdx})`);
+      cashParams.push(branchFilter);
+      cpIdx++;
+    }
+
+    const cashWhereSql = cashWhere.length > 0 ? `WHERE ${cashWhere.join(' AND ')}` : '';
+    const cashTransfersSql = `
+      SELECT ct.*,
+             fb.branch_name AS from_branch_name, fb.branch_code AS from_branch_code,
+             tb.branch_name AS to_branch_name, tb.branch_code AS to_branch_code,
+             ru.full_name AS requested_by_name, ru.username AS requested_by_username,
+             cu.full_name AS confirmed_by_name
+      FROM cash_transfers ct
+      JOIN branches fb ON fb.id = ct.from_branch_id
+      JOIN branches tb ON tb.id = ct.to_branch_id
+      JOIN users ru ON ru.id = ct.requested_by
+      LEFT JOIN users cu ON cu.id = ct.confirmed_by
+      ${cashWhereSql}
+      ORDER BY ct.requested_at DESC, ct.id DESC
+      LIMIT 5000
+    `;
+
+    const invWhere = [`si.status = 'completed'`];
+    const invParams = [];
+    let ipIdx = 1;
+
+    invWhere.push(`si.invoice_date >= $${ipIdx++}::date`);
+    invParams.push(startDateVal);
+
+    invWhere.push(`si.invoice_date < ($${ipIdx++}::date + INTERVAL '1 day')`);
+    invParams.push(endDateVal);
+
+    if (branchFilter) {
+      invWhere.push(`si.branch_id = $${ipIdx++}`);
+      invParams.push(branchFilter);
+    }
+
+    const invWhereSql = `WHERE ${invWhere.join(' AND ')}`;
+
+    const salesInvoicesSql = `
+      SELECT si.id, si.invoice_number, si.branch_id, si.invoice_date,
+             si.final_amount, si.payment_breakdown,
+             b.branch_name, b.branch_code
+      FROM swm_sales_invoices si
+      JOIN branches b ON b.id = si.branch_id
+      ${invWhereSql}
+    `;
+
+    const cogsSql = `
+      SELECT COALESCE(SUM(sii.quantity * COALESCE(sii.cost_at_sale, p.cost_price, 0)), 0) AS total_cogs
+      FROM swm_sales_invoice_items sii
+      JOIN swm_sales_invoices si ON si.id = sii.invoice_id
+      LEFT JOIN products p ON p.id = sii.product_id
+      ${invWhereSql}
+    `;
+
+    const [
+      loadedExpenses,
+      transfers,
+      supplierPayments,
+      purchaseInvoices,
+      stockAdjustments,
+      cashTransfers,
+      salesInvoices,
+      [cogsRes],
+      allBranches
+    ] = await Promise.all([
+      query(rawExpensesSql, expParams),
+      query(transfersSql, transParams),
+      query(paymentsSql, payParams),
+      query(purchasesSql, purParams),
+      query(adjustmentsSql, adjParams),
+      query(cashTransfersSql, cashParams),
+      query(salesInvoicesSql, invParams),
+      query(cogsSql, invParams),
+      query(`SELECT id, branch_name, branch_code, branch_type FROM branches WHERE status = 'active' ORDER BY id ASC`)
+    ]);
+    const allExpenses = loadedExpenses;
 
     // Filter by expense category if specified
     let filteredExpenses = allExpenses;
@@ -175,164 +382,7 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
     // 2. ADMINISTRATIVE OPERATIONS
     // ==========================================
 
-    // 2.1 Stock Transfers
-    const transWhere = [];
-    const transParams = [];
-    let tpIdx = 1;
-
-    transWhere.push(`DATE(st.transfer_date) >= $${tpIdx++}`);
-    transParams.push(startDateVal);
-
-    transWhere.push(`DATE(st.transfer_date) <= $${tpIdx++}`);
-    transParams.push(endDateVal);
-
-    if (branchFilter) {
-      transWhere.push(`(st.from_branch_id = $${tpIdx} OR st.to_branch_id = $${tpIdx})`);
-      transParams.push(branchFilter);
-      tpIdx++;
-    }
-
-    const transWhereSql = transWhere.length > 0 ? `WHERE ${transWhere.join(' AND ')}` : '';
-    const transfersSql = `
-      SELECT st.*,
-             fb.branch_name AS from_branch_name, fb.branch_code AS from_branch_code,
-             tb.branch_name AS to_branch_name, tb.branch_code AS to_branch_code,
-             u.full_name AS created_by_name
-      FROM stock_transfers st
-      JOIN branches fb ON fb.id = st.from_branch_id
-      JOIN branches tb ON tb.id = st.to_branch_id
-      LEFT JOIN users u ON u.id = st.created_by
-      ${transWhereSql}
-      ORDER BY st.transfer_date DESC, st.id DESC
-      LIMIT 5000
-    `;
-    const transfers = await query(transfersSql, transParams);
-
-    // 2.2 Supplier Payments
-    const payWhere = [];
-    const payParams = [];
-    let ppIdx = 1;
-
-    payWhere.push(`DATE(sp.payment_date) >= $${ppIdx++}`);
-    payParams.push(startDateVal);
-
-    payWhere.push(`DATE(sp.payment_date) <= $${ppIdx++}`);
-    payParams.push(endDateVal);
-
-    const payWhereSql = payWhere.length > 0 ? `WHERE ${payWhere.join(' AND ')}` : '';
-    const paymentsSql = `
-      SELECT sp.*,
-             s.supplier_name, s.phone AS supplier_phone,
-             pi.invoice_number,
-             u.full_name AS recorded_by_name
-      FROM supplier_payments sp
-      JOIN suppliers s ON s.id = sp.supplier_id
-      LEFT JOIN purchase_invoices pi ON pi.id = sp.invoice_id
-      LEFT JOIN users u ON u.id = sp.recorded_by
-      ${payWhereSql}
-      ORDER BY sp.payment_date DESC, sp.id DESC
-      LIMIT 5000
-    `;
-    const supplierPayments = await query(paymentsSql, payParams);
-
-    // 2.3 Purchase Invoices
-    const purWhere = [];
-    const purParams = [];
-    let purIdx = 1;
-
-    purWhere.push(`DATE(pi.invoice_date) >= $${purIdx++}`);
-    purParams.push(startDateVal);
-
-    purWhere.push(`DATE(pi.invoice_date) <= $${purIdx++}`);
-    purParams.push(endDateVal);
-
-    if (branchFilter) {
-      purWhere.push(`pi.warehouse_branch_id = $${purIdx++}`);
-      purParams.push(branchFilter);
-    }
-
-    const purWhereSql = purWhere.length > 0 ? `WHERE ${purWhere.join(' AND ')}` : '';
-    const purchasesSql = `
-      SELECT pi.*,
-             s.supplier_name,
-             b.branch_name AS warehouse_name,
-             u.full_name AS created_by_name
-      FROM purchase_invoices pi
-      JOIN suppliers s ON s.id = pi.supplier_id
-      LEFT JOIN branches b ON b.id = pi.warehouse_branch_id
-      LEFT JOIN users u ON u.id = pi.created_by
-      ${purWhereSql}
-      ORDER BY pi.invoice_date DESC, pi.id DESC
-      LIMIT 5000
-    `;
-    const purchaseInvoices = await query(purchasesSql, purParams);
-
-    // 2.4 Stock Adjustments / Reconciliations (سندات التسوية المخزنية)
-    const adjWhere = [];
-    const adjParams = [];
-    let apIdx = 1;
-
-    adjWhere.push(`DATE(sa.adjustment_date) >= $${apIdx++}`);
-    adjParams.push(startDateVal);
-
-    adjWhere.push(`DATE(sa.adjustment_date) <= $${apIdx++}`);
-    adjParams.push(endDateVal);
-
-    if (branchFilter) {
-      adjWhere.push(`sa.branch_id = $${apIdx++}`);
-      adjParams.push(branchFilter);
-    }
-
-    const adjWhereSql = adjWhere.length > 0 ? `WHERE ${adjWhere.join(' AND ')}` : '';
-    const adjustmentsSql = `
-      SELECT sa.*,
-             b.branch_name, b.branch_code,
-             u.full_name AS created_by_name,
-             au.full_name AS approved_by_name
-      FROM stock_adjustments sa
-      JOIN branches b ON b.id = sa.branch_id
-      LEFT JOIN users u ON u.id = sa.created_by
-      LEFT JOIN users au ON au.id = sa.approved_by
-      ${adjWhereSql}
-      ORDER BY sa.adjustment_date DESC, sa.id DESC
-      LIMIT 5000
-    `;
-    const stockAdjustments = await query(adjustmentsSql, adjParams);
-
-    // 2.5 Branch Cash Transfers to Main Safe (تحويلات الفروع للخزنة الرئيسية)
-    const cashWhere = [];
-    const cashParams = [];
-    let cpIdx = 1;
-
-    cashWhere.push(`DATE(ct.requested_at) >= $${cpIdx++}`);
-    cashParams.push(startDateVal);
-
-    cashWhere.push(`DATE(ct.requested_at) <= $${cpIdx++}`);
-    cashParams.push(endDateVal);
-
-    if (branchFilter) {
-      cashWhere.push(`(ct.from_branch_id = $${cpIdx} OR ct.to_branch_id = $${cpIdx})`);
-      cashParams.push(branchFilter);
-      cpIdx++;
-    }
-
-    const cashWhereSql = cashWhere.length > 0 ? `WHERE ${cashWhere.join(' AND ')}` : '';
-    const cashTransfersSql = `
-      SELECT ct.*,
-             fb.branch_name AS from_branch_name, fb.branch_code AS from_branch_code,
-             tb.branch_name AS to_branch_name, tb.branch_code AS to_branch_code,
-             ru.full_name AS requested_by_name, ru.username AS requested_by_username,
-             cu.full_name AS confirmed_by_name
-      FROM cash_transfers ct
-      JOIN branches fb ON fb.id = ct.from_branch_id
-      JOIN branches tb ON tb.id = ct.to_branch_id
-      JOIN users ru ON ru.id = ct.requested_by
-      LEFT JOIN users cu ON cu.id = ct.confirmed_by
-      ${cashWhereSql}
-      ORDER BY ct.requested_at DESC, ct.id DESC
-      LIMIT 5000
-    `;
-    const cashTransfers = await query(cashTransfersSql, cashParams);
+    // (transfers, supplierPayments, purchaseInvoices, stockAdjustments, cashTransfers already fetched in parallel above)
 
     // 2.6 Consolidated All Administrative Operations Unified Timeline
     const allOperations = [
@@ -422,44 +472,8 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
 
     // ==========================================
     // 3. BRANCH NET INFLOW & PAYMENT BREAKDOWN
+    // (salesInvoices, cogsRes, allBranches already fetched in parallel above)
     // ==========================================
-    const invWhere = [`si.status = 'completed'`];
-    const invParams = [];
-    let ipIdx = 1;
-
-    invWhere.push(`DATE(si.invoice_date) >= $${ipIdx++}`);
-    invParams.push(startDateVal);
-
-    invWhere.push(`DATE(si.invoice_date) <= $${endDateVal ? ipIdx++ : ipIdx}`);
-    invParams.push(endDateVal);
-
-    if (branchFilter) {
-      invWhere.push(`si.branch_id = $${ipIdx++}`);
-      invParams.push(branchFilter);
-    }
-
-    const invWhereSql = `WHERE ${invWhere.join(' AND ')}`;
-
-    // Invoices list with item costs for Gross Profit & COGS
-    const salesInvoicesSql = `
-      SELECT si.id, si.invoice_number, si.branch_id, si.invoice_date,
-             si.final_amount, si.payment_breakdown,
-             b.branch_name, b.branch_code
-      FROM swm_sales_invoices si
-      JOIN branches b ON b.id = si.branch_id
-      ${invWhereSql}
-    `;
-    const salesInvoices = await query(salesInvoicesSql, invParams);
-
-    // Compute Sales COGS (Cost of goods sold) for invoices
-    const cogsSql = `
-      SELECT COALESCE(SUM(sii.quantity * COALESCE(sii.cost_at_sale, p.cost_price, 0)), 0) AS total_cogs
-      FROM swm_sales_invoice_items sii
-      JOIN swm_sales_invoices si ON si.id = sii.invoice_id
-      LEFT JOIN products p ON p.id = sii.product_id
-      ${invWhereSql}
-    `;
-    const [cogsRes] = await query(cogsSql, invParams);
     const totalCOGS = parseFloat(cogsRes?.total_cogs || 0);
 
     // Compute Branch-by-branch Net Inflow after expenses, broken down into (Cash, Cards, Transfers)
@@ -471,7 +485,6 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
     const branchInflowMap = {};
 
     // Initialize branch inflow map with known branches
-    const allBranches = await query(`SELECT id, branch_name, branch_code, branch_type FROM branches WHERE status = 'active' ORDER BY id ASC`);
     for (const b of allBranches) {
       if (!branchFilter || branchFilter === b.id) {
         branchInflowMap[b.id] = {

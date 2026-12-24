@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Card,
   Typography,
@@ -269,7 +269,7 @@ export default function ExpensesSelection({ onNavigate, currentUser }) {
   };
 
   // Columns for 100% Read-Only Transactions Log
-  const logColumns = [
+  const logColumns = useMemo(() => [
     {
       title: 'الوقت والتاريخ',
       dataIndex: 'created_at',
@@ -358,7 +358,7 @@ export default function ExpensesSelection({ onNavigate, currentUser }) {
       width: 120,
       render: (name) => <span style={{ fontSize: 12, color: '#64748b' }}>{name || 'الكاشير'}</span>
     }
-  ];
+  ], []);
 
   return (
     <div style={{ maxWidth: 1160, margin: '0 auto', padding: '16px 20px 48px', direction: 'rtl' }}>

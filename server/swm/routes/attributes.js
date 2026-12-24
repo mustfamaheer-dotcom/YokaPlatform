@@ -2,6 +2,10 @@ const router = require('express').Router();
 const { query } = require('../../shared/db');
 const { requireAuth, requireRole, requireWarehousePermission } = require('../../shared/authMiddleware');
 const { logActivity } = require('../../shared/activityLogger');
+const redis = require('../../shared/redis');
+
+const ATTR_CACHE_PREFIX = 'swm:cache:attributes';
+const invalidateAttributesCache = () => redis.delByPrefix(ATTR_CACHE_PREFIX);
 
 router.use(requireWarehousePermission('groups_items'));
 
@@ -11,43 +15,44 @@ router.use(requireWarehousePermission('groups_items'));
  */
 router.get('/analytics', requireAuth, async (req, res) => {
   try {
-    const stats = await query(`
-      SELECT
-        COUNT(*) FILTER (WHERE attribute_type = 'color')::int AS total_colors,
-        COUNT(*) FILTER (WHERE attribute_type = 'color' AND status = 'active')::int AS active_colors,
-        COUNT(*) FILTER (WHERE attribute_type = 'color' AND status = 'inactive')::int AS inactive_colors,
-        COUNT(*) FILTER (WHERE attribute_type = 'size')::int AS total_sizes,
-        COUNT(*) FILTER (WHERE attribute_type = 'size' AND status = 'active')::int AS active_sizes,
-        COUNT(*) FILTER (WHERE attribute_type = 'size' AND status = 'inactive')::int AS inactive_sizes
-      FROM product_attributes
-    `);
+    const data = await redis.getOrSet(`${ATTR_CACHE_PREFIX}:analytics`, 120, async () => {
+      const [stats, topColors, topSizes] = await Promise.all([
+        query(`
+          SELECT
+            COUNT(*) FILTER (WHERE attribute_type = 'color')::int AS total_colors,
+            COUNT(*) FILTER (WHERE attribute_type = 'color' AND status = 'active')::int AS active_colors,
+            COUNT(*) FILTER (WHERE attribute_type = 'color' AND status = 'inactive')::int AS inactive_colors,
+            COUNT(*) FILTER (WHERE attribute_type = 'size')::int AS total_sizes,
+            COUNT(*) FILTER (WHERE attribute_type = 'size' AND status = 'active')::int AS active_sizes,
+            COUNT(*) FILTER (WHERE attribute_type = 'size' AND status = 'inactive')::int AS inactive_sizes
+          FROM product_attributes
+        `),
+        query(`
+          SELECT pv.color AS name, COUNT(*)::int AS count
+          FROM product_variants pv
+          WHERE pv.color IS NOT NULL AND TRIM(pv.color) != '' AND pv.status != 'archived'
+          GROUP BY pv.color
+          ORDER BY count DESC
+          LIMIT 10
+        `),
+        query(`
+          SELECT pv.size AS name, COUNT(*)::int AS count
+          FROM product_variants pv
+          WHERE pv.size IS NOT NULL AND TRIM(pv.size) != '' AND pv.status != 'archived'
+          GROUP BY pv.size
+          ORDER BY count DESC
+          LIMIT 10
+        `)
+      ]);
 
-    const topColors = await query(`
-      SELECT pv.color AS name, COUNT(*)::int AS count
-      FROM product_variants pv
-      WHERE pv.color IS NOT NULL AND TRIM(pv.color) != '' AND pv.status != 'archived'
-      GROUP BY pv.color
-      ORDER BY count DESC
-      LIMIT 10
-    `);
-
-    const topSizes = await query(`
-      SELECT pv.size AS name, COUNT(*)::int AS count
-      FROM product_variants pv
-      WHERE pv.size IS NOT NULL AND TRIM(pv.size) != '' AND pv.status != 'archived'
-      GROUP BY pv.size
-      ORDER BY count DESC
-      LIMIT 10
-    `);
-
-    return res.json({
-      success: true,
-      data: {
+      return {
         overview: stats[0] || {},
         topColors,
         topSizes
-      }
+      };
     });
+
+    return res.json({ success: true, data });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -68,36 +73,58 @@ router.post('/batch', requireAuth, requireRole(['super_admin', 'admin', 'content
     }
 
     const cleanType = attribute_type.toLowerCase();
-    let addedCount = 0;
-    let skippedCount = 0;
-    const addedItems = [];
-
+    const cleanedItems = [];
+    const seenNames = new Set();
     for (const item of items) {
       const name = item.name ? item.name.trim() : '';
       if (!name) continue;
-
-      const existing = await query(
-        `SELECT id FROM product_attributes WHERE attribute_type = $1 AND LOWER(name) = LOWER($2)`,
-        [cleanType, name]
-      );
-
-      if (existing.length > 0) {
-        skippedCount++;
+      const lower = name.toLowerCase();
+      if (seenNames.has(lower)) {
         continue;
       }
+      seenNames.add(lower);
+      cleanedItems.push({
+        name,
+        lower,
+        code: item.code ? item.code.trim() : null,
+        display_order: item.display_order || 0
+      });
+    }
 
-      const inserted = await query(
-        `INSERT INTO product_attributes (attribute_type, name, code, display_order, status, created_at, updated_at)
-         VALUES ($1, $2, $3, COALESCE($4, 0), 'active', NOW(), NOW())
-         RETURNING *`,
-        [cleanType, name, item.code ? item.code.trim() : null, item.display_order || 0]
+    let addedCount = 0;
+    let skippedCount = items.length - cleanedItems.length;
+    let addedItems = [];
+
+    if (cleanedItems.length > 0) {
+      const existingRows = await query(
+        `SELECT LOWER(name) AS lower_name FROM product_attributes WHERE attribute_type = $1 AND LOWER(name) = ANY($2::text[])`,
+        [cleanType, cleanedItems.map(i => i.lower)]
       );
+      const existingSet = new Set(existingRows.map(r => r.lower_name));
+      const toInsert = cleanedItems.filter(i => {
+        if (existingSet.has(i.lower)) {
+          skippedCount++;
+          return false;
+        }
+        return true;
+      });
 
-      if (inserted.length > 0) {
-        addedCount++;
-        addedItems.push(inserted[0]);
+      if (toInsert.length > 0) {
+        const valuesSql = toInsert
+          .map((_, idx) => `($${idx * 4 + 1}, $${idx * 4 + 2}, $${idx * 4 + 3}, COALESCE($${idx * 4 + 4}, 0), 'active', NOW(), NOW())`)
+          .join(', ');
+        const insertParams = toInsert.flatMap(i => [cleanType, i.name, i.code, i.display_order]);
+        addedItems = await query(
+          `INSERT INTO product_attributes (attribute_type, name, code, display_order, status, created_at, updated_at)
+           VALUES ${valuesSql}
+           RETURNING *`,
+          insertParams
+        );
+        addedCount = addedItems.length;
       }
     }
+
+    await invalidateAttributesCache();
 
     logActivity({
       userId: req.user.id,
@@ -131,13 +158,25 @@ router.put('/reorder', requireAuth, requireRole(['super_admin', 'admin', 'conten
       return res.status(400).json({ success: false, message: 'قائمة الترتيب مطلوبة' });
     }
 
-    for (const item of items) {
-      if (item.id && typeof item.display_order === 'number') {
-        await query(
-          `UPDATE product_attributes SET display_order = $1, updated_at = NOW() WHERE id = $2`,
-          [item.display_order, item.id]
-        );
-      }
+    const validItems = items.filter(item => item.id && typeof item.display_order === 'number');
+    if (validItems.length > 0) {
+      const caseClauses = [];
+      const params = [];
+      const ids = [];
+      validItems.forEach((item, idx) => {
+        caseClauses.push(`WHEN $${idx * 2 + 1}::int THEN $${idx * 2 + 2}::int`);
+        params.push(parseInt(item.id, 10), item.display_order);
+        ids.push(parseInt(item.id, 10));
+      });
+      params.push(ids);
+      await query(
+        `UPDATE product_attributes
+         SET display_order = CASE id ${caseClauses.join(' ')} END,
+             updated_at = NOW()
+         WHERE id = ANY($${params.length}::int[])`,
+        params
+      );
+      await invalidateAttributesCache();
     }
 
     return res.json({ success: true, message: 'تم تحديث الترتيب بنجاح' });
@@ -176,18 +215,31 @@ router.get('/', requireAuth, async (req, res) => {
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-    const attributes = await query(
+    const loadAttributes = async () => query(
       `SELECT a.*,
-         CASE WHEN a.attribute_type = 'color' THEN
-           (SELECT COUNT(*)::int FROM product_variants pv WHERE LOWER(pv.color) = LOWER(a.name) AND pv.status != 'archived')
-         ELSE
-           (SELECT COUNT(*)::int FROM product_variants pv WHERE LOWER(pv.size) = LOWER(a.name) AND pv.status != 'archived')
-         END AS usage_count
+         COALESCE(CASE WHEN a.attribute_type = 'color' THEN cu.cnt ELSE su.cnt END, 0)::int AS usage_count
        FROM product_attributes a
+       LEFT JOIN (
+         SELECT LOWER(color) AS val, COUNT(*)::int AS cnt
+         FROM product_variants
+         WHERE color IS NOT NULL AND status != 'archived'
+         GROUP BY LOWER(color)
+       ) cu ON a.attribute_type = 'color' AND cu.val = LOWER(a.name)
+       LEFT JOIN (
+         SELECT LOWER(size) AS val, COUNT(*)::int AS cnt
+         FROM product_variants
+         WHERE size IS NOT NULL AND status != 'archived'
+         GROUP BY LOWER(size)
+       ) su ON a.attribute_type != 'color' AND su.val = LOWER(a.name)
        ${whereSql}
        ORDER BY a.display_order ASC, a.id ASC`,
       params
     );
+
+    const canCache = !q || !q.trim();
+    const attributes = canCache
+      ? await redis.getOrSet(`${ATTR_CACHE_PREFIX}:list:${type || 'all'}:${status || 'all'}`, 300, loadAttributes)
+      : await loadAttributes();
 
     return res.json({ success: true, data: attributes });
   } catch (err) {
@@ -231,6 +283,7 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'content_mana
     );
 
     const newAttr = rows[0];
+    await invalidateAttributesCache();
 
     logActivity({
       userId: req.user.id,
@@ -296,6 +349,7 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'content_ma
     );
 
     const updatedAttr = updatedRows[0];
+    await invalidateAttributesCache();
 
     // Optionally synchronize product variants if name changed
     if (sync_variants && cleanName && cleanName !== old.name) {
@@ -363,6 +417,7 @@ router.delete('/:id', requireAuth, requireRole(['super_admin', 'admin', 'warehou
     }
 
     await query(`DELETE FROM product_attributes WHERE id = $1`, [id]);
+    await invalidateAttributesCache();
 
     logActivity({
       userId: req.user.id,

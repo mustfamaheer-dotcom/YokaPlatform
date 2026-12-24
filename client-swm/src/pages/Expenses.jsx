@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Folder, User } from 'lucide-react';
 import {
   Card,
@@ -230,7 +230,7 @@ export default function Expenses({ currentUser, onNavigate, tabExtra, onResetTab
   };
 
   // Table Columns
-  const columns = [
+  const columns = useMemo(() => [
     {
       title: 'رقم السند',
       dataIndex: 'expense_ref',
@@ -309,7 +309,7 @@ export default function Expenses({ currentUser, onNavigate, tabExtra, onResetTab
         </Space>
       )
     }
-  ];
+  ], []);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

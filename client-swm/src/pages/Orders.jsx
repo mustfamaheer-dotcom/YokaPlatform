@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import {
   Table,
   Button,
@@ -52,8 +52,8 @@ import {
 } from '@ant-design/icons';
 import api from '../api';
 import ShippingWaybillA4 from '../components/ShippingWaybillA4';
-import StoreSettings from './StoreSettings';
-import VisitorAnalytics from '../components/VisitorAnalytics';
+const StoreSettings = lazy(() => import('./StoreSettings'));
+const VisitorAnalytics = lazy(() => import('../components/VisitorAnalytics'));
 import { canDelete } from '../utils/permissions';
 
 const { Title, Text } = Typography;
@@ -67,9 +67,10 @@ export default function Orders({
   hideHeader = false
 }) {
   const { message } = AntdApp.useApp();
-  const activeUser = currentUser || (() => {
+  const activeUser = useMemo(() => {
+    if (currentUser) return currentUser;
     try { return JSON.parse(localStorage.getItem('user')); } catch (e) { return null; }
-  })();
+  }, [currentUser]);
   const [internalActiveTab, setInternalActiveTab] = useState('orders');
 
   const currentTab = controlledActiveTab !== undefined ? controlledActiveTab : internalActiveTab;
@@ -544,7 +545,7 @@ export default function Orders({
   };
 
   // Payment Methods Table Columns
-  const paymentColumns = [
+  const paymentColumns = useMemo(() => [
     {
       title: 'طريقة الدفع',
       dataIndex: 'name_ar',
@@ -676,7 +677,7 @@ export default function Orders({
         </Space>
       )
     }
-  ];
+  ], [activeUser]);
 
   const getStatusTag = (status) => {
     switch (status) {
@@ -696,7 +697,7 @@ export default function Orders({
   // ==========================================
   // ORDERS TABLE COLUMNS
   // ==========================================
-  const orderColumns = [
+  const orderColumns = useMemo(() => [
     {
       title: 'رقم الطلب',
       dataIndex: 'order_number',
@@ -850,10 +851,10 @@ export default function Orders({
         </Space>
       )
     }
-  ];
+  ], [shippingCarriers]);
 
   // Item Columns for Detail Modal
-  const itemColumns = [
+  const itemColumns = useMemo(() => [
     {
       title: 'اسم الصنف والمواصفات',
       dataIndex: 'product_name',
@@ -884,12 +885,12 @@ export default function Orders({
       key: 'line_total',
       render: (v) => `${parseFloat(v).toLocaleString()} ج.م`
     }
-  ];
+  ], []);
 
   // ==========================================
   // SHIPPING RATES TABLE COLUMNS
   // ==========================================
-  const rateColumns = [
+  const rateColumns = useMemo(() => [
     {
       title: 'المدينة / المحافظة',
       dataIndex: 'city_name',
@@ -962,12 +963,12 @@ export default function Orders({
         </Space>
       )
     }
-  ];
+  ], [activeUser]);
 
   // ==========================================
   // SHIPPING CARRIERS TABLE COLUMNS
   // ==========================================
-  const carrierColumns = [
+  const carrierColumns = useMemo(() => [
     {
       title: 'شركة / جهة الشحن',
       dataIndex: 'carrier_name',
@@ -1045,11 +1046,15 @@ export default function Orders({
         </Space>
       )
     }
-  ];
+  ], [activeUser]);
 
-  const selectedAddr = selectedOrder
-    ? (typeof selectedOrder.shipping_address === 'string' ? JSON.parse(selectedOrder.shipping_address || '{}') : selectedOrder.shipping_address)
-    : {};
+  const selectedAddr = useMemo(() => {
+    if (!selectedOrder) return {};
+    if (typeof selectedOrder.shipping_address === 'string') {
+      try { return JSON.parse(selectedOrder.shipping_address || '{}'); } catch (e) { return {}; }
+    }
+    return selectedOrder.shipping_address || {};
+  }, [selectedOrder]);
 
   return (
     <div>
@@ -1262,7 +1267,9 @@ export default function Orders({
               </span>
             ),
             children: (
-              <StoreSettings currentUser={currentUser} />
+              <Suspense fallback={<div style={{ textAlign: 'center', padding: 48 }}><Spin size="large" /></div>}>
+                <StoreSettings currentUser={currentUser} />
+              </Suspense>
             )
           },
           {
@@ -1274,7 +1281,9 @@ export default function Orders({
               </span>
             ),
             children: (
-              <VisitorAnalytics />
+              <Suspense fallback={<div style={{ textAlign: 'center', padding: 48 }}><Spin size="large" /></div>}>
+                <VisitorAnalytics />
+              </Suspense>
             )
           }
         ]}

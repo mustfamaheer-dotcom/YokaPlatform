@@ -83,8 +83,6 @@ router.get('/', requireAuth, async (req, res) => {
       LEFT JOIN suppliers s ON s.id = pi.supplier_id
       ${whereSql}
     `;
-    const countResult = await query(countSql, params);
-    const total = parseInt(countResult[0]?.total || 0, 10);
 
     const dataSql = `
       SELECT pi.*,
@@ -104,7 +102,11 @@ router.get('/', requireAuth, async (req, res) => {
       LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const purchases = await query(dataSql, params);
+    const [countResult, purchases] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, params)
+    ]);
+    const total = parseInt(countResult[0]?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -187,8 +189,6 @@ router.get('/returns', requireAuth, async (req, res) => {
       LEFT JOIN purchase_invoices pi ON pi.id = pr.invoice_id
       ${whereSql}
     `;
-    const countResult = await query(countSql, params);
-    const total = parseInt(countResult[0]?.total || 0, 10);
 
     const dataSql = `
       SELECT pr.*,
@@ -210,7 +210,11 @@ router.get('/returns', requireAuth, async (req, res) => {
       LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const returns = await query(dataSql, params);
+    const [countResult, returns] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, params)
+    ]);
+    const total = parseInt(countResult[0]?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -307,12 +311,13 @@ router.post('/returns', requireAuth, requireRole(['super_admin', 'admin', 'inven
       items
     } = req.body;
 
-    const [supplier] = await query(`SELECT * FROM suppliers WHERE id = $1`, [supplier_id]);
+    const [[supplier], [branch]] = await Promise.all([
+      query(`SELECT * FROM suppliers WHERE id = $1`, [supplier_id]),
+      query(`SELECT * FROM branches WHERE id = $1`, [warehouse_branch_id])
+    ]);
     if (!supplier) {
       return res.status(404).json({ success: false, message: 'المورد غير موجود' });
     }
-
-    const [branch] = await query(`SELECT * FROM branches WHERE id = $1`, [warehouse_branch_id]);
     if (!branch) {
       return res.status(404).json({ success: false, message: 'الفرع / المستودع غير موجود' });
     }
@@ -581,10 +586,18 @@ router.get('/:id', requireAuth, async (req, res) => {
               COALESCE(pv.color, p.color) AS color,
               COALESCE(pv.size, p.size) AS size,
               COALESCE(pv.barcode, p.barcode, pv.variant_sku, p.product_code) AS barcode,
-              COALESCE((SELECT SUM(pri.quantity) FROM purchase_return_items pri WHERE pri.purchase_item_id = pii.id), 0) AS returned_quantity
+              COALESCE(pr_agg.returned_quantity, 0) AS returned_quantity
        FROM purchase_invoice_items pii
        LEFT JOIN products p ON p.id = pii.product_id
        LEFT JOIN product_variants pv ON pv.id = pii.variant_id
+       LEFT JOIN (
+         SELECT pri.purchase_item_id, SUM(pri.quantity) AS returned_quantity
+         FROM purchase_return_items pri
+         WHERE pri.purchase_item_id IN (
+           SELECT id FROM purchase_invoice_items WHERE invoice_id = $1
+         )
+         GROUP BY pri.purchase_item_id
+       ) pr_agg ON pr_agg.purchase_item_id = pii.id
        WHERE pii.invoice_id = $1
        ORDER BY pii.id ASC`,
       [invoice.id]
@@ -625,13 +638,14 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_ma
       items
     } = req.body;
 
-    // Verify supplier and branch exist
-    const [supplier] = await query(`SELECT * FROM suppliers WHERE id = $1`, [supplier_id]);
+    // Verify supplier and branch exist in parallel
+    const [[supplier], [branch]] = await Promise.all([
+      query(`SELECT * FROM suppliers WHERE id = $1`, [supplier_id]),
+      query(`SELECT * FROM branches WHERE id = $1`, [warehouse_branch_id])
+    ]);
     if (!supplier) {
       return res.status(404).json({ success: false, message: 'Supplier not found' });
     }
-
-    const [branch] = await query(`SELECT * FROM branches WHERE id = $1`, [warehouse_branch_id]);
     if (!branch) {
       return res.status(404).json({ success: false, message: 'Warehouse branch not found' });
     }

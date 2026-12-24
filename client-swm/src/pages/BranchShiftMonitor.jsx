@@ -217,6 +217,7 @@ export default function BranchShiftMonitor() {
     fetchShifts(1);
     fetchShiftCloseConfig();
     const interval = setInterval(() => {
+      if (document.hidden) return;
       fetchKpisAndLive();
       fetchShiftCloseConfig();
     }, 30000); // 30s live polling

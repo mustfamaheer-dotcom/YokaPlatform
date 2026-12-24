@@ -7,6 +7,27 @@ const password = process.env.REDIS_PASSWORD || undefined;
 
 // In-memory fallback map for development/testing when local Redis server is not running
 const memoryStore = new Map();
+const MAX_MEMORY_ENTRIES = 2000;
+const inFlightLoads = new Map();
+
+function setMemoryEntry(key, value, ttlSeconds) {
+  if (memoryStore.size >= MAX_MEMORY_ENTRIES && !memoryStore.has(key)) {
+    const now = Date.now();
+    for (const [k, item] of memoryStore.entries()) {
+      if (item.expiresAt && now > item.expiresAt) {
+        memoryStore.delete(k);
+      }
+    }
+    if (memoryStore.size >= MAX_MEMORY_ENTRIES) {
+      const oldestKey = memoryStore.keys().next().value;
+      if (oldestKey !== undefined) memoryStore.delete(oldestKey);
+    }
+  }
+  memoryStore.set(key, {
+    value: String(value),
+    expiresAt: Date.now() + ttlSeconds * 1000
+  });
+}
 
 let redisClient;
 let isConnected = false;
@@ -87,11 +108,42 @@ const redisProxy = {
         // Fall back to memoryStore
       }
     }
-    memoryStore.set(key, {
-      value: String(value),
-      expiresAt: Date.now() + seconds * 1000
-    });
+    setMemoryEntry(key, value, seconds);
     return 'OK';
+  },
+
+  /**
+   * Stampede-protected read-through cache helper.
+   * Coalesces concurrent misses for the same key into a single loader call.
+   */
+  async getOrSet(key, ttlSeconds, loader) {
+    const cached = await this.get(key);
+    if (cached !== null && cached !== undefined) {
+      try {
+        return JSON.parse(cached);
+      } catch (e) {
+        // Corrupted cache entry — reload
+      }
+    }
+
+    if (inFlightLoads.has(key)) {
+      return inFlightLoads.get(key);
+    }
+
+    const promise = (async () => {
+      try {
+        const value = await loader();
+        if (value !== undefined && value !== null) {
+          await this.setex(key, ttlSeconds, JSON.stringify(value));
+        }
+        return value;
+      } finally {
+        inFlightLoads.delete(key);
+      }
+    })();
+
+    inFlightLoads.set(key, promise);
+    return promise;
   },
 
   async del(...keys) {

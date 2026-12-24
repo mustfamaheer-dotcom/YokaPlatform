@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import { useNavigate, useLocation, Navigate } from 'react-router-dom';
 import {
   Layout,
@@ -128,24 +128,33 @@ export default function AdminApp({ currentUser, onSwitchToPos, onLogout }) {
     return first;
   }, [pathParts, validTabs]);
 
-  const handleNavigate = (tab, extra = null) => {
+  const scrollTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
+    };
+  }, []);
+
+  const handleNavigate = useCallback((tab, extra = null) => {
     setTabExtra(extra);
     if (!tab || tab === 'home' || tab === 'hub') {
       navigate('/dashboard');
     } else {
       navigate(`/dashboard/${tab}`);
     }
-  };
+  }, [navigate]);
 
-  const handleNavigateToCategory = (catId) => {
+  const handleNavigateToCategory = useCallback((catId) => {
     navigate('/dashboard');
-    setTimeout(() => {
+    if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
+    scrollTimeoutRef.current = setTimeout(() => {
       const el = document.getElementById(catId);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }, 150);
-  };
+  }, [navigate]);
 
   // Check if current user is system owner / central admin (POS is for store cashiers, not the central owner)
   const isSystemOwner = useMemo(() => {
@@ -325,7 +334,7 @@ export default function AdminApp({ currentUser, onSwitchToPos, onLogout }) {
         ]
       }
     ];
-  }, []);
+  }, [isSystemOwner]);
 
   // Lookup active sub-item title and category
   const activeMeta = useMemo(() => {

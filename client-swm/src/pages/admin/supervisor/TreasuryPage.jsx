@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Card,
   Row,
@@ -37,6 +37,161 @@ import api from '../../../api';
 
 const { Title, Text, Paragraph } = Typography;
 
+const TREASURY_TRANSFER_COLUMNS = [
+  {
+    title: 'رقم المرجع',
+    dataIndex: 'transfer_ref',
+    key: 'transfer_ref',
+    render: (v) => <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0369a1' }}>{v}</span>
+  },
+  {
+    title: 'المبلغ المسلَّم وتفصيل الدفع',
+    dataIndex: 'amount',
+    key: 'amount',
+    render: (v, r) => {
+      let pb = null;
+      try {
+        pb = typeof r.payment_breakdown === 'string' ? JSON.parse(r.payment_breakdown) : r.payment_breakdown;
+      } catch (e) {
+        pb = null;
+      }
+
+      return (
+        <div>
+          <div style={{ color: '#059669', fontSize: 13, fontWeight: 800 }}>
+            {parseFloat(v || 0).toLocaleString()} ج.م
+          </div>
+          {pb && (pb.cash > 0 || pb.visa > 0 || pb.transfers > 0) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+              {pb.cash > 0 && (
+                <Tag color="green" icon={<Banknote size={11} />} style={{ fontSize: 11, margin: 0 }}>
+                  كاش: {parseFloat(pb.cash).toLocaleString()}
+                </Tag>
+              )}
+              {pb.visa > 0 && (
+                <Tag color="blue" icon={<CreditCard size={11} />} style={{ fontSize: 11, margin: 0 }}>
+                  فيزا: {parseFloat(pb.visa).toLocaleString()}
+                </Tag>
+              )}
+              {pb.transfers > 0 && (
+                <Tag color="purple" icon={<Smartphone size={11} />} style={{ fontSize: 11, margin: 0 }}>
+                  تحويل: {parseFloat(pb.transfers).toLocaleString()}
+                </Tag>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+  },
+  {
+    title: 'طريقة التسليم',
+    dataIndex: 'transfer_method',
+    key: 'transfer_method',
+    render: (v) => {
+      if (v === 'multi_method') return <Tag color="geekblue">تسليم شامل مجمع</Tag>;
+      if (v === 'manual_cash') return <Tag color="green">تسليم كاش باليد</Tag>;
+      if (v === 'bank_deposit') return <Tag color="blue">إيداع بنكي</Tag>;
+      if (v === 'courier') return <Tag color="orange">تسليم لمندوب</Tag>;
+      return <Tag>{v}</Tag>;
+    }
+  },
+  {
+    title: 'تاريخ التسليم',
+    dataIndex: 'requested_at',
+    key: 'requested_at',
+    render: (v) => (v ? new Date(v).toLocaleString('ar-EG') : '—')
+  },
+  {
+    title: 'الحالة',
+    dataIndex: 'status',
+    key: 'status',
+    align: 'center',
+    render: (v) => {
+      if (v === 'completed') return <Tag color="success">مكتمل ومودع بالخزينة الرئيسية</Tag>;
+      if (v === 'pending') return <Tag color="warning">معلق في انتظار الاستلام</Tag>;
+      if (v === 'cancelled') return <Tag color="default">ملغى ومسترد</Tag>;
+      return <Tag>{v}</Tag>;
+    }
+  },
+  {
+    title: 'الملاحظات / الإيصال',
+    dataIndex: 'notes',
+    key: 'notes',
+    render: (v, r) => (
+      <span style={{ fontSize: 12, color: '#64748b' }}>
+        {v || '—'} {r.reference_no ? `(إيصال: ${r.reference_no})` : ''}
+      </span>
+    )
+  }
+];
+
+// Isolated Form.useWatch subscriber so modal keystrokes don't re-render the parent TreasuryPage
+function HandoverLiveTotalBanner({ form }) {
+  const watchedCash = Form.useWatch('cash_amount', form) || 0;
+  const watchedVisa = Form.useWatch('visa_amount', form) || 0;
+  const watchedTransfer = Form.useWatch('transfer_amount', form) || 0;
+  const totalSettlementAmount = Number(
+    ((Number(watchedCash) || 0) + (Number(watchedVisa) || 0) + (Number(watchedTransfer) || 0)).toFixed(2)
+  );
+
+  return (
+    <div
+      style={{
+        background: '#f8fafc',
+        border: '1.5px dashed #cbd5e1',
+        borderRadius: 10,
+        padding: '12px 18px',
+        margin: '8px 0 16px',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center'
+      }}
+    >
+      <span style={{ fontWeight: 700, color: '#334155', fontSize: 13 }}>
+        إجمالي المبلغ المعتمد للتسليم الآن:
+      </span>
+      <span
+        style={{
+          fontWeight: 900,
+          fontSize: 20,
+          color: totalSettlementAmount > 0 ? '#059669' : '#94a3b8'
+        }}
+      >
+        {totalSettlementAmount.toLocaleString()} <span style={{ fontSize: 13 }}>ج.م</span>
+      </span>
+    </div>
+  );
+}
+
+function HandoverSubmitButton({ form, handingOver, onCancel }) {
+  const watchedCash = Form.useWatch('cash_amount', form) || 0;
+  const watchedVisa = Form.useWatch('visa_amount', form) || 0;
+  const watchedTransfer = Form.useWatch('transfer_amount', form) || 0;
+  const totalSettlementAmount = Number(
+    ((Number(watchedCash) || 0) + (Number(watchedVisa) || 0) + (Number(watchedTransfer) || 0)).toFixed(2)
+  );
+
+  return (
+    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
+      <Button onClick={onCancel}>إلغاء</Button>
+      <Button
+        type="primary"
+        htmlType="submit"
+        loading={handingOver}
+        disabled={totalSettlementAmount <= 0}
+        style={{
+          backgroundColor: totalSettlementAmount > 0 ? '#059669' : undefined,
+          borderColor: totalSettlementAmount > 0 ? '#059669' : undefined,
+          fontWeight: 800
+        }}
+      >
+        تأكيد التسليم وترحيل الخزينة ({totalSettlementAmount.toLocaleString()} ج.م)
+      </Button>
+    </div>
+  );
+}
+
 export default function TreasuryPage({ currentUser }) {
   const { message } = App.useApp();
   const branchId = currentUser?.branch_id || currentUser?.branchId || 1;
@@ -52,19 +207,21 @@ export default function TreasuryPage({ currentUser }) {
   const [isHandoverModalOpen, setIsHandoverModalOpen] = useState(false);
   const [form] = Form.useForm();
 
-  const loadTreasuryData = async () => {
+  const loadTreasuryData = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
-      // 1. Fetch branch safe balances
-      const safeRes = await api.get('/api/swm/treasury/branch-safe', {
-        params: { branch_id: branchId }
-      });
+      const reqOpts = forceRefresh ? { forceRefresh: true } : {};
+      // Fetch branch safe balances and past transfers in parallel
+      const [safeRes, trfRes] = await Promise.all([
+        api.get('/api/swm/treasury/branch-safe', {
+          params: { branch_id: branchId },
+          ...reqOpts
+        }),
+        api.get('/api/swm/treasury/transfers', reqOpts)
+      ]);
       if (safeRes.data.success && safeRes.data.data?.safe) {
         setSafeData(safeRes.data.data.safe);
       }
-
-      // 2. Fetch past transfers
-      const trfRes = await api.get('/api/swm/treasury/transfers');
       if (trfRes.data.success && Array.isArray(trfRes.data.data)) {
         const branchTransfers = trfRes.data.data.filter(
           (t) => String(t.from_branch_id) === String(branchId)
@@ -76,27 +233,19 @@ export default function TreasuryPage({ currentUser }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [branchId]);
 
   useEffect(() => {
-    loadTreasuryData();
-  }, [branchId]);
+    loadTreasuryData(false);
+  }, [loadTreasuryData]);
 
   const cashAvailable = parseFloat(safeData.cash_balance || 0);
   const visaAvailable = parseFloat(safeData.visa_balance || 0);
   const transferAvailable = parseFloat(safeData.transfer_balance || 0);
   const totalAvailable = Number((cashAvailable + visaAvailable + transferAvailable).toFixed(2));
 
-  // Watch form fields for live total calculation in modal
-  const watchedCash = Form.useWatch('cash_amount', form) || 0;
-  const watchedVisa = Form.useWatch('visa_amount', form) || 0;
-  const watchedTransfer = Form.useWatch('transfer_amount', form) || 0;
-  const totalSettlementAmount = Number(
-    ((Number(watchedCash) || 0) + (Number(watchedVisa) || 0) + (Number(watchedTransfer) || 0)).toFixed(2)
-  );
-
   // Open Handover Modal prefilled with available branch balances
-  const openHandoverModal = () => {
+  const openHandoverModal = useCallback(() => {
     if (totalAvailable <= 0) {
       message.warning('رصيد الخزينة الحالي 0.00 ج.م (لا توجد مبالغ متراكمة حالياً للتسليم).');
       return;
@@ -110,10 +259,10 @@ export default function TreasuryPage({ currentUser }) {
       notes: ''
     });
     setIsHandoverModalOpen(true);
-  };
+  }, [totalAvailable, cashAvailable, visaAvailable, transferAvailable, form, message]);
 
   // Execute Handover with 3-field Payment Breakdown to Main Safe
-  const handleHandoverSubmit = async (values) => {
+  const handleHandoverSubmit = useCallback(async (values) => {
     const cash = Number(values.cash_amount || 0);
     const visa = Number(values.visa_amount || 0);
     const transfers = Number(values.transfer_amount || 0);
@@ -147,7 +296,7 @@ export default function TreasuryPage({ currentUser }) {
         message.success(res.data.message || `تم تسليم إجمالي ${totalToSettle.toLocaleString()} ج.م بنجاح للفرع الرئيسي`);
         setIsHandoverModalOpen(false);
         form.resetFields();
-        loadTreasuryData();
+        loadTreasuryData(true);
       } else {
         message.error(res.data.message || 'فشل في تسليم الخزينة');
       }
@@ -156,7 +305,7 @@ export default function TreasuryPage({ currentUser }) {
     } finally {
       setHandingOver(false);
     }
-  };
+  }, [branchId, form, loadTreasuryData, message]);
 
   return (
     <SupervisorPageLayout
@@ -351,7 +500,7 @@ export default function TreasuryPage({ currentUser }) {
                 سجل حركات تسليم وتوريد الخزينة السابقة
               </Title>
             </div>
-            <Button onClick={loadTreasuryData}>تحديث السجل</Button>
+            <Button onClick={() => loadTreasuryData(true)}>تحديث السجل</Button>
           </div>
 
           <Table
@@ -360,94 +509,7 @@ export default function TreasuryPage({ currentUser }) {
             rowKey="id"
             pagination={{ pageSize: 8 }}
             locale={{ emptyText: 'لا توجد حركات تسليم سابقة مسجلة لهذا الفرع' }}
-            columns={[
-              {
-                title: 'رقم المرجع',
-                dataIndex: 'transfer_ref',
-                key: 'transfer_ref',
-                render: (v) => <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0369a1' }}>{v}</span>
-              },
-              {
-                title: 'المبلغ المسلَّم وتفصيل الدفع',
-                dataIndex: 'amount',
-                key: 'amount',
-                render: (v, r) => {
-                  let pb = null;
-                  try {
-                    pb = typeof r.payment_breakdown === 'string' ? JSON.parse(r.payment_breakdown) : r.payment_breakdown;
-                  } catch (e) {
-                    pb = null;
-                  }
-
-                  return (
-                    <div>
-                      <div style={{ color: '#059669', fontSize: 13, fontWeight: 800 }}>
-                        {parseFloat(v || 0).toLocaleString()} ج.م
-                      </div>
-                      {pb && (pb.cash > 0 || pb.visa > 0 || pb.transfers > 0) && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                          {pb.cash > 0 && (
-                            <Tag color="green" icon={<Banknote size={11} />} style={{ fontSize: 11, margin: 0 }}>
-                              كاش: {parseFloat(pb.cash).toLocaleString()}
-                            </Tag>
-                          )}
-                          {pb.visa > 0 && (
-                            <Tag color="blue" icon={<CreditCard size={11} />} style={{ fontSize: 11, margin: 0 }}>
-                              فيزا: {parseFloat(pb.visa).toLocaleString()}
-                            </Tag>
-                          )}
-                          {pb.transfers > 0 && (
-                            <Tag color="purple" icon={<Smartphone size={11} />} style={{ fontSize: 11, margin: 0 }}>
-                              تحويل: {parseFloat(pb.transfers).toLocaleString()}
-                            </Tag>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-              },
-              {
-                title: 'طريقة التسليم',
-                dataIndex: 'transfer_method',
-                key: 'transfer_method',
-                render: (v) => {
-                  if (v === 'multi_method') return <Tag color="geekblue">تسليم شامل مجمع</Tag>;
-                  if (v === 'manual_cash') return <Tag color="green">تسليم كاش باليد</Tag>;
-                  if (v === 'bank_deposit') return <Tag color="blue">إيداع بنكي</Tag>;
-                  if (v === 'courier') return <Tag color="orange">تسليم لمندوب</Tag>;
-                  return <Tag>{v}</Tag>;
-                }
-              },
-              {
-                title: 'تاريخ التسليم',
-                dataIndex: 'requested_at',
-                key: 'requested_at',
-                render: (v) => (v ? new Date(v).toLocaleString('ar-EG') : '—')
-              },
-              {
-                title: 'الحالة',
-                dataIndex: 'status',
-                key: 'status',
-                align: 'center',
-                render: (v) => {
-                  if (v === 'completed') return <Tag color="success">مكتمل ومودع بالخزينة الرئيسية</Tag>;
-                  if (v === 'pending') return <Tag color="warning">معلق في انتظار الاستلام</Tag>;
-                  if (v === 'cancelled') return <Tag color="default">ملغى ومسترد</Tag>;
-                  return <Tag>{v}</Tag>;
-                }
-              },
-              {
-                title: 'الملاحظات / الإيصال',
-                dataIndex: 'notes',
-                key: 'notes',
-                render: (v, r) => (
-                  <span style={{ fontSize: 12, color: '#64748b' }}>
-                    {v || '—'} {r.reference_no ? `(إيصال: ${r.reference_no})` : ''}
-                  </span>
-                )
-              }
-            ]}
+            columns={TREASURY_TRANSFER_COLUMNS}
           />
         </div>
       </Spin>
@@ -661,31 +723,7 @@ export default function TreasuryPage({ currentUser }) {
           </Row>
 
           {/* Live Total Settlement Summary Banner */}
-          <div
-            style={{
-              background: '#f8fafc',
-              border: '1.5px dashed #cbd5e1',
-              borderRadius: 10,
-              padding: '12px 18px',
-              margin: '8px 0 16px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center'
-            }}
-          >
-            <span style={{ fontWeight: 700, color: '#334155', fontSize: 13 }}>
-              إجمالي المبلغ المعتمد للتسليم الآن:
-            </span>
-            <span
-              style={{
-                fontWeight: 900,
-                fontSize: 20,
-                color: totalSettlementAmount > 0 ? '#059669' : '#94a3b8'
-              }}
-            >
-              {totalSettlementAmount.toLocaleString()} <span style={{ fontSize: 13 }}>ج.م</span>
-            </span>
-          </div>
+          <HandoverLiveTotalBanner form={form} />
 
           <Form.Item
             name="transfer_method"
@@ -709,22 +747,11 @@ export default function TreasuryPage({ currentUser }) {
             <Input.TextArea rows={2} placeholder="تفاصيل إضافية عن تسليم الخزينة..." style={{ borderRadius: 8 }} />
           </Form.Item>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
-            <Button onClick={() => setIsHandoverModalOpen(false)}>إلغاء</Button>
-            <Button
-              type="primary"
-              htmlType="submit"
-              loading={handingOver}
-              disabled={totalSettlementAmount <= 0}
-              style={{
-                backgroundColor: totalSettlementAmount > 0 ? '#059669' : undefined,
-                borderColor: totalSettlementAmount > 0 ? '#059669' : undefined,
-                fontWeight: 800
-              }}
-            >
-              تأكيد التسليم وترحيل الخزينة ({totalSettlementAmount.toLocaleString()} ج.م)
-            </Button>
-          </div>
+          <HandoverSubmitButton
+            form={form}
+            handingOver={handingOver}
+            onCancel={() => setIsHandoverModalOpen(false)}
+          />
         </Form>
       </Modal>
     </SupervisorPageLayout>

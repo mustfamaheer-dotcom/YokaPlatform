@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Typography, Row, Col, Card, Button, Breadcrumb, Space, Tag, Spin, Empty, App as AntdApp } from 'antd';
 import {
   ShopOutlined,
@@ -42,12 +42,16 @@ export default function Branches() {
     }
   };
 
-  // Filter out cities
-  const cities = ['ALL', ...new Set(branches.map((b) => b.city).filter(Boolean))];
+  // Memoize unique cities and filtered branch list
+  const cities = useMemo(
+    () => ['ALL', ...new Set(branches.map((b) => b.city).filter(Boolean))],
+    [branches]
+  );
 
-  const filteredBranches = selectedCity === 'ALL'
-    ? branches
-    : branches.filter((b) => b.city === selectedCity);
+  const filteredBranches = useMemo(
+    () => (selectedCity === 'ALL' ? branches : branches.filter((b) => b.city === selectedCity)),
+    [branches, selectedCity]
+  );
 
   return (
     <div className="fade-in" style={{ padding: '0 8px 60px' }}>
@@ -176,7 +180,7 @@ export default function Branches() {
                     border: '1px solid rgba(226, 232, 240, 0.9)',
                     boxShadow: '0 4px 18px rgba(15, 23, 42, 0.04)',
                     overflow: 'hidden',
-                    transition: 'all 0.3s ease'
+                    transition: 'transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease'
                   }}
                   styles={{
                     body: {

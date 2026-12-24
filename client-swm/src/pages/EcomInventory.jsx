@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Search } from 'lucide-react';
+import useDebounce from '../hooks/useDebounce';
 import {
   Card,
   Table,
@@ -55,6 +56,7 @@ export default function EcomInventory({ currentUser, onNavigate }) {
 
   // Filters & Pagination
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [categoryFilter, setCategoryFilter] = useState(undefined);
   const [listingFilter, setListingFilter] = useState('all'); // 'all' | 'true' | 'false'
   const [stockFilter, setStockFilter] = useState('all'); // 'all' | 'in_stock' | 'out_of_stock'
@@ -88,7 +90,7 @@ export default function EcomInventory({ currentUser, onNavigate }) {
       const params = {
         page,
         limit: pagination.pageSize,
-        search: search || undefined,
+        search: debouncedSearch || undefined,
         category_id: categoryFilter || undefined,
         is_ecom_listed: listingFilter === 'all' ? undefined : listingFilter,
         stock_filter: stockFilter,
@@ -119,7 +121,7 @@ export default function EcomInventory({ currentUser, onNavigate }) {
 
   useEffect(() => {
     fetchStock(1);
-  }, [search, categoryFilter, listingFilter, stockFilter]);
+  }, [debouncedSearch, categoryFilter, listingFilter, stockFilter]);
 
   // Toggle single product visibility
   const handleToggleListing = async (productId, nextState) => {
@@ -175,7 +177,7 @@ export default function EcomInventory({ currentUser, onNavigate }) {
     setVariantModalOpen(true);
   };
 
-  const columns = [
+  const columns = useMemo(() => [
     {
       title: 'الصورة',
       dataIndex: 'featured_image',
@@ -340,7 +342,7 @@ export default function EcomInventory({ currentUser, onNavigate }) {
         );
       }
     }
-  ];
+  ], [updatingId]);
 
   return (
     <div style={{ padding: '4px 0' }}>

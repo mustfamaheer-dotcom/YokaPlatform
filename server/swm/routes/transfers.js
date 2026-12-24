@@ -253,11 +253,7 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'warehouse_man
 
     const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
 
-    // Total count
-    const [countRes] = await query(`SELECT COUNT(st.id) AS total FROM stock_transfers st ${whereSql}`, params);
-    const total = parseInt(countRes?.total || 0, 10);
-
-    // Data query
+    // Total count and data query in parallel
     const sql = `
       SELECT
         st.*,
@@ -278,7 +274,11 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'warehouse_man
       LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const transfers = await query(sql, params);
+    const [[countRes], transfers] = await Promise.all([
+      query(`SELECT COUNT(st.id) AS total FROM stock_transfers st ${whereSql}`, params),
+      query(sql, params)
+    ]);
+    const total = parseInt(countRes?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -334,11 +334,15 @@ router.get('/:id', requireAuth, requireRole(['super_admin', 'admin', 'warehouse_
     const items = await query(
       `SELECT
         sti.*,
-        p.barcode,
+        COALESCE(pv.barcode, p.barcode) AS barcode,
+        p.barcode AS product_barcode,
+        pv.barcode AS variant_barcode,
         p.product_code AS master_product_code,
+        COALESCE(NULLIF(pv.selling_price, 0), p.selling_price + COALESCE(pv.price_modifier, 0), p.selling_price, 0) AS selling_price,
         pv.variant_sku,
-        pv.color,
-        pv.size
+        COALESCE(pv.color, p.color) AS color,
+        COALESCE(pv.size, p.size) AS size,
+        COALESCE(pv.image_url, p.featured_image) AS image_url
       FROM stock_transfer_items sti
       JOIN products p ON p.id = sti.product_id
       LEFT JOIN product_variants pv ON pv.id = sti.variant_id
@@ -404,11 +408,14 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'warehouse_ma
       });
     }
 
-    // Verify branches exist and are active
-    const branchRows = await query(
-      `SELECT id, branch_name, branch_code, status FROM branches WHERE id IN ($1, $2)`,
-      [fromId, toId]
-    );
+    // Verify branches exist and fetch transfer count in parallel
+    const [branchRows, [{ count }]] = await Promise.all([
+      query(
+        `SELECT id, branch_name, branch_code, status FROM branches WHERE id IN ($1, $2)`,
+        [fromId, toId]
+      ),
+      query(`SELECT COUNT(id) AS count FROM stock_transfers`)
+    ]);
 
     if (branchRows.length < 2) {
       return res.status(400).json({
@@ -422,7 +429,6 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'warehouse_ma
 
     // Generate unique transfer number: DSP-YYMM-XXXXX
     const yymm = new Date().toISOString().slice(2, 7).replace('-', '');
-    const [{ count }] = await query(`SELECT COUNT(id) AS count FROM stock_transfers`);
     const transferNumber = `DSP-${yymm}-${String(parseInt(count, 10) + 1).padStart(5, '0')}`;
 
     // Execute atomic transfer transaction with high-performance batching

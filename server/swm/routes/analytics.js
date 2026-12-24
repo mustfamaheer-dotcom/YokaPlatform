@@ -723,6 +723,12 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
     // Support 'all', 'retail' (all retail stores), 'ecom' / 'ecs' / '2' (ecom store), or specific branch ID
     const branchFilter = req.isCrossBranchAdmin ? (req.query.branch_id || req.scopedBranchId || 'all') : String(req.scopedBranchId);
 
+    const overviewCacheKey = `swm:cache:analytics:overview:${branchFilter}:${days || ''}:${startDate || ''}:${endDate || ''}`;
+    const cachedOverview = await redis.get(overviewCacheKey);
+    if (cachedOverview) {
+      return res.json(JSON.parse(cachedOverview));
+    }
+
     let ecpBranchCondition = '';
     let posBranchCondition = '';
 
@@ -743,7 +749,6 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
       posBranchCondition = `AND si.branch_id = ${bId}`;
     }
 
-    // 1. Fetch ECP orders
     const ecpOrdersQuery = `
       SELECT o.id, o.order_number, o.total_amount, o.subtotal, o.shipping_cost,
              o.order_status, o.payment_status, o.payment_method,
@@ -754,9 +759,7 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
       ${ecpBranchCondition}
       ORDER BY o.created_at DESC
     `;
-    const ecpOrders = await query(ecpOrdersQuery, dateParams);
 
-    // 2. Fetch POS sales invoices
     const posInvoicesQuery = `
       SELECT si.id, si.invoice_number, si.final_amount, si.payment_breakdown,
              si.status, si.invoice_date, si.created_at
@@ -766,9 +769,7 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
       ${posBranchCondition}
       ORDER BY si.invoice_date DESC
     `;
-    const posInvoices = await query(posInvoicesQuery, dateParams);
 
-    // 3. Aggregate Top Selling Products
     const productsSql = `
       WITH all_items AS (
         SELECT oi.product_name,
@@ -804,7 +805,99 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
       ORDER BY units_sold DESC, total_revenue DESC
       LIMIT 15
     `;
-    const rawTopProducts = await query(productsSql, [...dateParams, ...dateParams]);
+
+    const isEcomOverview = branchFilter === 'ecom' || branchFilter === 'ecs' || String(branchFilter) === '2';
+    const staffSql = isEcomOverview
+      ? `
+        SELECT COALESCE(u.full_name, u.username, 'مسؤول تجهيز المتجر') AS staff_name,
+               u.username,
+               u.role,
+               b.branch_name,
+               b.id AS branch_id,
+               COUNT(o.id)::int AS invoice_count,
+               COALESCE(SUM(o.total_amount), 0)::numeric(12,2) AS total_sales,
+               (COALESCE(SUM(o.total_amount), 0) / NULLIF(COUNT(o.id), 0))::numeric(12,2) AS avg_ticket
+        FROM users u
+        JOIN branches b ON b.id = u.branch_id
+        LEFT JOIN ecp_orders o ON o.packed_by_id = u.id
+                              AND o.order_status NOT IN ('cancelled', 'refunded')
+                              ${ecpDateCondition}
+        WHERE u.status = 'active'
+          AND (b.branch_type = 'ecom_warehouse' OR b.branch_code = 'BR-ECOM')
+        GROUP BY staff_name, u.username, u.role, b.branch_name, b.id
+        ORDER BY total_sales DESC, invoice_count DESC
+      `
+      : `
+        SELECT COALESCE(u.full_name, u.username, 'كاشير الفرع') AS staff_name,
+               u.username,
+               u.role,
+               b.branch_name,
+               b.id AS branch_id,
+               COUNT(si.id)::int AS invoice_count,
+               SUM(si.final_amount)::numeric(12,2) AS total_sales,
+               (SUM(si.final_amount) / NULLIF(COUNT(si.id), 0))::numeric(12,2) AS avg_ticket
+        FROM swm_sales_invoices si
+        JOIN branches b ON b.id = si.branch_id
+        LEFT JOIN users u ON u.id = si.salesperson_id
+        WHERE si.status = 'completed'
+        ${posDateCondition}
+        ${posBranchCondition}
+        GROUP BY staff_name, u.username, u.role, b.branch_name, b.id
+        ORDER BY total_sales DESC
+        LIMIT 12
+      `;
+
+    const branchPosSql = `
+      SELECT b.id, b.branch_name, b.branch_code, b.branch_type,
+             COALESCE(SUM(si.final_amount), 0)::numeric(12,2) AS pos_sales,
+             COUNT(si.id)::int AS pos_invoices_count
+      FROM branches b
+      LEFT JOIN swm_sales_invoices si ON si.branch_id = b.id AND si.status = 'completed' ${posDateCondition}
+      WHERE b.status = 'active'
+      ${branchFilter === 'retail' ? "AND b.branch_type = 'retail_branch'" : ""}
+      GROUP BY b.id, b.branch_name, b.branch_code, b.branch_type
+      ORDER BY pos_sales DESC
+    `;
+
+    const branchEcpSql = `
+      SELECT COALESCE(o.fulfilling_branch_id, (SELECT id FROM branches WHERE branch_type = 'ecom_warehouse' ORDER BY id ASC LIMIT 1)) AS branch_id,
+             COALESCE(SUM(o.total_amount), 0)::numeric(12,2) AS ecp_sales,
+             COUNT(o.id)::int AS ecp_orders_count
+      FROM ecp_orders o
+      WHERE o.order_status NOT IN ('cancelled', 'refunded') ${ecpDateCondition}
+      GROUP BY COALESCE(o.fulfilling_branch_id, (SELECT id FROM branches WHERE branch_type = 'ecom_warehouse' ORDER BY id ASC LIMIT 1))
+    `;
+
+    // Execute all 9 independent overview queries in parallel
+    const [
+      ecpOrders,
+      posInvoices,
+      rawTopProducts,
+      configuredPaymentMethods,
+      shippingRates,
+      rawStaffPerformance,
+      allBranches,
+      rawBranchPos,
+      rawBranchEcp
+    ] = await Promise.all([
+      query(ecpOrdersQuery, dateParams),
+      query(posInvoicesQuery, dateParams),
+      query(productsSql, [...dateParams, ...dateParams]),
+      redis.getOrSet('swm:cache:orders:payment-methods', 600, () => query(`
+        SELECT *
+        FROM ecp_payment_methods
+        ORDER BY display_order ASC, id ASC
+      `)),
+      redis.getOrSet('swm:cache:orders:shipping-rates', 600, () => query(`
+        SELECT *
+        FROM ecp_shipping_rates
+        ORDER BY id ASC
+      `)),
+      query(staffSql, dateParams),
+      query(`SELECT id, branch_name, branch_code, branch_type, status FROM branches WHERE status = 'active' ORDER BY id ASC`),
+      query(branchPosSql, dateParams),
+      query(branchEcpSql, dateParams)
+    ]);
 
     // 4. Calculate Combined Financial KPIs
     let totalRevenue = 0;
@@ -855,12 +948,7 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
 
     const topPerformer = topProducts[0] || null;
 
-    // 5. Fetch Configured Payment Methods from ecp_payment_methods
-    const configuredPaymentMethods = await query(`
-      SELECT id, method_key, name_ar, name_en, provider, account_number, account_name, instructions, requires_receipt, is_active, display_order
-      FROM ecp_payment_methods
-      ORDER BY display_order ASC, id ASC
-    `);
+    // 5. Configured Payment Methods (already fetched in parallel above)
 
     // Helper for provider brand colors
     const getProviderColor = (provider, key) => {
@@ -1048,12 +1136,7 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
     const dailySalesTrend = Object.values(dailyMap)
       .sort((a, b) => new Date(a.date) - new Date(b.date));
 
-    // 7. Geographic Demand: Based on ecp_shipping_rates (Egyptian Governorates & Cities)
-    const shippingRates = await query(`
-      SELECT id, city_name, city_code, shipping_fee, estimated_days, is_active
-      FROM ecp_shipping_rates
-      ORDER BY id ASC
-    `);
+    // 7. Geographic Demand (shippingRates already fetched in parallel above)
 
     const normalizeArabic = (str) => {
       if (!str) return '';
@@ -1194,51 +1277,8 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
       });
     }
 
-    // 9. Staff & Cashier Sales Performance
-    let staffPerformance = [];
-    if (branchFilter === 'ecom' || branchFilter === 'ecs' || String(branchFilter) === '2') {
-      const ecomStaffSql = `
-        SELECT COALESCE(u.full_name, u.username, 'مسؤول تجهيز المتجر') AS staff_name,
-               u.username,
-               u.role,
-               b.branch_name,
-               b.id AS branch_id,
-               COUNT(o.id)::int AS invoice_count,
-               COALESCE(SUM(o.total_amount), 0)::numeric(12,2) AS total_sales,
-               (COALESCE(SUM(o.total_amount), 0) / NULLIF(COUNT(o.id), 0))::numeric(12,2) AS avg_ticket
-        FROM users u
-        JOIN branches b ON b.id = u.branch_id
-        LEFT JOIN ecp_orders o ON o.packed_by_id = u.id
-                              AND o.order_status NOT IN ('cancelled', 'refunded')
-                              ${ecpDateCondition}
-        WHERE u.status = 'active'
-          AND (b.branch_type = 'ecom_warehouse' OR b.branch_code = 'BR-ECOM')
-        GROUP BY staff_name, u.username, u.role, b.branch_name, b.id
-        ORDER BY total_sales DESC, invoice_count DESC
-      `;
-      staffPerformance = await query(ecomStaffSql, dateParams);
-    } else {
-      const staffPerformanceSql = `
-        SELECT COALESCE(u.full_name, u.username, 'كاشير الفرع') AS staff_name,
-               u.username,
-               u.role,
-               b.branch_name,
-               b.id AS branch_id,
-               COUNT(si.id)::int AS invoice_count,
-               SUM(si.final_amount)::numeric(12,2) AS total_sales,
-               (SUM(si.final_amount) / NULLIF(COUNT(si.id), 0))::numeric(12,2) AS avg_ticket
-        FROM swm_sales_invoices si
-        JOIN branches b ON b.id = si.branch_id
-        LEFT JOIN users u ON u.id = si.salesperson_id
-        WHERE si.status = 'completed'
-        ${posDateCondition}
-        ${posBranchCondition}
-        GROUP BY staff_name, u.username, u.role, b.branch_name, b.id
-        ORDER BY total_sales DESC
-        LIMIT 12
-      `;
-      staffPerformance = await query(staffPerformanceSql, dateParams);
-    }
+    // 9. Staff & Cashier Sales Performance (already fetched in parallel above)
+    let staffPerformance = rawStaffPerformance;
 
     const staffRoleLabels = {
       super_admin: 'مدير عام',
@@ -1254,36 +1294,7 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
       share_percentage: totalRevenue > 0 ? parseFloat(((parseFloat(st.total_sales || 0) / totalRevenue) * 100).toFixed(1)) : 0
     }));
 
-    // 10. Multi-Branch Performance Comparison (for Admin overview)
-    const allBranches = await query(
-      `SELECT id, branch_name, branch_code, branch_type, status
-       FROM branches
-       WHERE status = 'active'
-       ORDER BY id ASC`
-    );
-
-    const branchPosSql = `
-      SELECT b.id, b.branch_name, b.branch_code, b.branch_type,
-             COALESCE(SUM(si.final_amount), 0)::numeric(12,2) AS pos_sales,
-             COUNT(si.id)::int AS pos_invoices_count
-      FROM branches b
-      LEFT JOIN swm_sales_invoices si ON si.branch_id = b.id AND si.status = 'completed' ${posDateCondition}
-      WHERE b.status = 'active'
-      ${branchFilter === 'retail' ? "AND b.branch_type = 'retail_branch'" : ""}
-      GROUP BY b.id, b.branch_name, b.branch_code, b.branch_type
-      ORDER BY pos_sales DESC
-    `;
-    const rawBranchPos = await query(branchPosSql, dateParams);
-
-    const branchEcpSql = `
-      SELECT COALESCE(o.fulfilling_branch_id, (SELECT id FROM branches WHERE branch_type = 'ecom_warehouse' ORDER BY id ASC LIMIT 1)) AS branch_id,
-             COALESCE(SUM(o.total_amount), 0)::numeric(12,2) AS ecp_sales,
-             COUNT(o.id)::int AS ecp_orders_count
-      FROM ecp_orders o
-      WHERE o.order_status NOT IN ('cancelled', 'refunded') ${ecpDateCondition}
-      GROUP BY COALESCE(o.fulfilling_branch_id, (SELECT id FROM branches WHERE branch_type = 'ecom_warehouse' ORDER BY id ASC LIMIT 1))
-    `;
-    const rawBranchEcp = await query(branchEcpSql, dateParams);
+    // 10. Multi-Branch Performance Comparison (already fetched in parallel above)
 
     const branchMap = {};
     for (const b of rawBranchPos) {
@@ -1366,7 +1377,7 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
       }
     }
 
-    return res.json({
+    const overviewPayload = {
       success: true,
       data: {
         period_days: days || null,
@@ -1394,7 +1405,9 @@ router.get('/overview', allowAnalyticsOverview, requireBranchScope, async (req, 
         all_shipping_zones: allConfiguredRates,
         insights: insights
       }
-    });
+    };
+    await redis.setex(overviewCacheKey, 60, JSON.stringify(overviewPayload));
+    return res.json(overviewPayload);
   } catch (err) {
     console.error('Analytics overview error:', err);
     return res.status(500).json({ success: false, message: err.message });

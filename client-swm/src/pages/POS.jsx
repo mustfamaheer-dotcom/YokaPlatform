@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Banknote, CreditCard, Smartphone, Check, AlertTriangle } from 'lucide-react';
 import {
   Row,
@@ -62,10 +62,11 @@ export default function POS({ currentUser }) {
   const [sessionData, setSessionData] = useState(null);
   const [sessionLoading, setSessionLoading] = useState(false);
 
-  // Active user and Role-Based Access Control
-  const activeUser = currentUser || (() => {
+  // Active user and Role-Based Access Control (memoized to avoid localStorage JSON.parse per keystroke)
+  const activeUser = useMemo(() => {
+    if (currentUser) return currentUser;
     try { return JSON.parse(localStorage.getItem('user')); } catch (e) { return null; }
-  })();
+  }, [currentUser]);
 
   const isSupervisor = Boolean(
     activeUser && (
@@ -862,11 +863,17 @@ export default function POS({ currentUser }) {
     setRedeemPoints(0);
   };
 
-  // Active items in invoice
-  const validItems = cart.filter((item) => !item.isManualRow && item.product_id);
+  // Active items in invoice (memoized for instant POS typing & barcode scans)
+  const validItems = useMemo(
+    () => cart.filter((item) => !item.isManualRow && item.product_id),
+    [cart]
+  );
 
   // Financial calculations
-  const subtotal = validItems.reduce((sum, item) => sum + item.line_total, 0);
+  const subtotal = useMemo(
+    () => validItems.reduce((sum, item) => sum + item.line_total, 0),
+    [validItems]
+  );
   const pointVal = loyaltySettings?.loyalty_point_value || 0.5;
   const pointsDiscountValue = (redeemPoints > 0)
     ? Math.round(redeemPoints * pointVal * 100) / 100
@@ -885,24 +892,42 @@ export default function POS({ currentUser }) {
   const remainingDue = Math.max(0, netTotal - totalTendered);
   const isOverpaid = totalTendered > netTotal && netTotal > 0;
 
+  // Stable callbacks for memoized child components (CustomerLookup, ThermalReceipt)
+  const handleSelectCustomer = useCallback((cust) => {
+    setSelectedCustomer(cust);
+    setCustomerName(cust.full_name);
+    setCustomerPhone(cust.phone);
+  }, []);
+
+  const handleClearCustomer = useCallback(() => {
+    setSelectedCustomer(null);
+    setCustomerName('');
+    setCustomerPhone('');
+    setRedeemPoints(0);
+  }, []);
+
+  const handleCloseReceiptModal = useCallback(() => {
+    setReceiptModalVisible(false);
+  }, []);
+
   // Convenience quick-pay buttons
-  const handleQuickPayCash = () => {
+  const handleQuickPayCash = useCallback(() => {
     setCashTendered(netTotal);
     setCardTendered(0);
     setTransferTendered(0);
-  };
+  }, [netTotal]);
 
-  const handleQuickPayCard = () => {
+  const handleQuickPayCard = useCallback(() => {
     setCardTendered(netTotal);
     setCashTendered(0);
     setTransferTendered(0);
-  };
+  }, [netTotal]);
 
-  const handleQuickPayTransfer = () => {
+  const handleQuickPayTransfer = useCallback(() => {
     setTransferTendered(netTotal);
     setCashTendered(0);
     setCardTendered(0);
-  };
+  }, [netTotal]);
 
   // Step 3: Pressing F4 executes the Complete Sale / Return action
   const handleStep3CompleteSale = async () => {
@@ -1206,17 +1231,8 @@ export default function POS({ currentUser }) {
               loyaltySettings={loyaltySettings}
               cartTotal={subtotal}
               selectedCustomer={selectedCustomer}
-              onSelectCustomer={(cust) => {
-                setSelectedCustomer(cust);
-                setCustomerName(cust.full_name);
-                setCustomerPhone(cust.phone);
-              }}
-              onClearCustomer={() => {
-                setSelectedCustomer(null);
-                setCustomerName('');
-                setCustomerPhone('');
-                setRedeemPoints(0);
-              }}
+              onSelectCustomer={handleSelectCustomer}
+              onClearCustomer={handleClearCustomer}
               redeemPoints={redeemPoints}
               onChangeRedeemPoints={setRedeemPoints}
             />
@@ -1934,7 +1950,7 @@ export default function POS({ currentUser }) {
         <ThermalReceipt
           invoice={lastInvoice}
           items={lastInvoice?.items || []}
-          onClose={() => setReceiptModalVisible(false)}
+          onClose={handleCloseReceiptModal}
         />
       </Modal>
 

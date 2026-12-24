@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Card,
   Row,
@@ -47,7 +47,7 @@ export default function InvoiceSettingsCard({ branchId }) {
   });
 
   // Load Settings from Backend
-  const loadSettings = async () => {
+  const loadSettings = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.get('/api/swm/store-settings');
@@ -77,14 +77,14 @@ export default function InvoiceSettingsCard({ branchId }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadSettings();
-  }, []);
+  }, [loadSettings]);
 
   // Save Settings to Backend
-  const handleSaveSettings = async () => {
+  const handleSaveSettings = useCallback(async () => {
     setSaving(true);
     try {
       const payload = {
@@ -107,7 +107,7 @@ export default function InvoiceSettingsCard({ branchId }) {
     } finally {
       setSaving(false);
     }
-  };
+  }, [settings, message]);
 
   return (
     <Card

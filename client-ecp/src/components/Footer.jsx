@@ -21,7 +21,7 @@ import yokaLogo from '../assets/yokaStoreTransparent.png';
 
 const { Text, Title, Paragraph } = Typography;
 
-export default function Footer({ settings }) {
+function Footer({ settings }) {
   const phone = settings?.contact_phone || '01000000000';
   const whatsapp = settings?.contact_whatsapp || '01000000000';
   const email = settings?.contact_email || 'info@yokastore.com';
@@ -91,7 +91,7 @@ export default function Footer({ settings }) {
                       alignItems: 'center',
                       justifyContent: 'center',
                       fontSize: 18,
-                      transition: 'all 0.25s ease'
+                      transition: 'transform 0.25s ease, opacity 0.25s ease'
                     }}
                     className="social-icon-btn"
                   >
@@ -115,7 +115,7 @@ export default function Footer({ settings }) {
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      transition: 'all 0.25s ease'
+                      transition: 'transform 0.25s ease, opacity 0.25s ease'
                     }}
                     className="social-icon-btn"
                   >
@@ -139,7 +139,7 @@ export default function Footer({ settings }) {
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      transition: 'all 0.25s ease'
+                      transition: 'transform 0.25s ease, opacity 0.25s ease'
                     }}
                     className="social-icon-btn"
                   >
@@ -328,3 +328,5 @@ export default function Footer({ settings }) {
     </footer>
   );
 }
+
+export default React.memo(Footer);

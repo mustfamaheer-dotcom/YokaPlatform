@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Home as HomeIcon,
@@ -67,10 +67,10 @@ const { RangePicker } = DatePicker;
 
 export default function BranchesDaily({ currentUser: propCurrentUser }) {
   const navigate = useNavigate();
-  const storedUser = (() => {
+  const user = useMemo(() => {
+    if (propCurrentUser) return propCurrentUser;
     try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch (e) { return {}; }
-  })();
-  const user = propCurrentUser || storedUser;
+  }, [propCurrentUser]);
   const userBranchId = user?.branch_id || user?.branchId;
   const isSuperAdmin = user?.role === 'super_admin';
   const isCentralAdmin = isSuperAdmin || (
@@ -283,7 +283,7 @@ export default function BranchesDaily({ currentUser: propCurrentUser }) {
   };
 
   // Invoices Table Columns
-  const invoiceColumns = [
+  const invoiceColumns = useMemo(() => [
     {
       title: 'رقم الفاتورة',
       dataIndex: 'invoice_number',
@@ -410,10 +410,10 @@ export default function BranchesDaily({ currentUser: propCurrentUser }) {
         </Button>
       )
     }
-  ];
+  ], []);
 
   // Branch Comparison Columns
-  const branchSummaryColumns = [
+  const branchSummaryColumns = useMemo(() => [
     {
       title: 'الفرع',
       dataIndex: 'branch_name',
@@ -502,7 +502,7 @@ export default function BranchesDaily({ currentUser: propCurrentUser }) {
         </Button>
       )
     }
-  ];
+  ], []);
 
   return (
     <div style={{ padding: '4px' }}>

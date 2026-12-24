@@ -1,4 +1,4 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Layout, Menu, Button, Space, Typography, Tag, Avatar, Card, Badge, Tooltip, Row, Col, Drawer, Spin, Grid } from 'antd';
 import {
@@ -21,7 +21,7 @@ import api from '../../api';
 import yokaLogo from '../../assets/yokaStoreTransparent.png';
 const Orders = lazy(() => import('../Orders'));
 const EcomInventory = lazy(() => import('../EcomInventory'));
-import SupervisorUnlockModal from '../../components/SupervisorUnlockModal';
+const SupervisorUnlockModal = lazy(() => import('../../components/SupervisorUnlockModal'));
 
 const TabLoader = (
   <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
@@ -40,7 +40,7 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
 
   const isSupervisor = currentUser?.role === 'supervisor' || currentUser?.isSupervisor === true || ['admin', 'super_admin'].includes(currentUser?.role);
 
-  const handleLockToStaff = () => {
+  const handleLockToStaff = useCallback(() => {
     if (currentUser?.isElevated) {
       const original = { ...currentUser };
       delete original.isElevated;
@@ -49,14 +49,14 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
       localStorage.setItem('user', JSON.stringify(original));
       if (onSupervisorUnlock) onSupervisorUnlock(original);
     }
-  };
+  }, [currentUser, onSupervisorUnlock]);
 
   const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const isTablet = Boolean(screens.md && !screens.lg);
 
-  const fetchPendingOrdersCount = async () => {
+  const fetchPendingOrdersCount = useCallback(async () => {
     try {
       const res = await api.get('/api/swm/orders/pending-count');
       if (res.data?.success) {
@@ -65,27 +65,33 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
     } catch (e) {
       console.error('Failed to fetch pending orders count:', e);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchPendingOrdersCount();
 
     const handleOrdersChange = () => {
-      fetchPendingOrdersCount();
+      if (!document.hidden) {
+        fetchPendingOrdersCount();
+      }
     };
 
     window.addEventListener('ecp-orders-updated', handleOrdersChange);
     window.addEventListener('focus', handleOrdersChange);
-    const interval = setInterval(fetchPendingOrdersCount, 20000);
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        fetchPendingOrdersCount();
+      }
+    }, 20000);
 
     return () => {
       window.removeEventListener('ecp-orders-updated', handleOrdersChange);
       window.removeEventListener('focus', handleOrdersChange);
       clearInterval(interval);
     };
-  }, []);
+  }, [fetchPendingOrdersCount]);
 
-  const navigationCards = [
+  const navigationCards = useMemo(() => [
     {
       key: 'orders',
       title: 'طلبات العملاء والشحنات',
@@ -170,9 +176,12 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
       badge: 'المخزون',
       badgeColor: 'lime'
     }
-  ];
+  ], [pendingOrdersCount]);
 
-  const currentCard = navigationCards.find((c) => c.key === activeTab);
+  const currentCard = useMemo(
+    () => navigationCards.find((c) => c.key === activeTab),
+    [navigationCards, activeTab]
+  );
 
   return (
     <Layout style={{ minHeight: '100vh', background: '#f8fafc' }} dir="rtl">
@@ -384,7 +393,7 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
         placement="right"
         onClose={() => setMobileDrawerVisible(false)}
         open={mobileDrawerVisible}
-        width={Math.min(320, windowWidth)}
+        width={Math.min(320, typeof window !== 'undefined' ? window.innerWidth * 0.88 : 320)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {/* User info card */}
@@ -477,7 +486,7 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
                       borderRadius: 16,
                       border: '1px solid #e2e8f0',
                       boxShadow: '0 4px 14px rgba(15, 23, 42, 0.05)',
-                      transition: 'all 0.25s ease',
+                      transition: 'transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease',
                       height: '100%',
                       cursor: 'pointer',
                       background: '#fff',
@@ -688,16 +697,20 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
         )}
       </Content>
 
-      {/* Supervisor Unlock Dialog */}
-      <SupervisorUnlockModal
-        open={unlockModalVisible}
-        onCancel={() => setUnlockModalVisible(false)}
-        onSuccess={(updatedUser) => {
-          setUnlockModalVisible(false);
-          if (onSupervisorUnlock) onSupervisorUnlock(updatedUser);
-        }}
-        currentUser={currentUser}
-      />
+      {/* Supervisor Unlock Dialog (lazy mounted only when opened) */}
+      {unlockModalVisible && (
+        <Suspense fallback={null}>
+          <SupervisorUnlockModal
+            open={unlockModalVisible}
+            onCancel={() => setUnlockModalVisible(false)}
+            onSuccess={(updatedUser) => {
+              setUnlockModalVisible(false);
+              if (onSupervisorUnlock) onSupervisorUnlock(updatedUser);
+            }}
+            currentUser={currentUser}
+          />
+        </Suspense>
+      )}
     </Layout>
   );
 }

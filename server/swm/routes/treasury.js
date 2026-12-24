@@ -135,16 +135,17 @@ router.get('/registers', requireAuth, requireRole(['super_admin', 'admin', 'supe
 
     let sql = `
       SELECT cr.*, b.branch_name, b.branch_code, b.branch_type,
-             COALESCE(
-               (SELECT SUM(ct.amount) FROM cash_transfers ct
-                WHERE ct.from_register_id = cr.id AND ct.status = 'completed'),
-             0) AS total_transferred_out,
-             COALESCE(
-               (SELECT COUNT(*) FROM cash_transfers ct
-                WHERE ct.from_register_id = cr.id AND ct.status = 'pending'),
-             0) AS pending_requests
+             COALESCE(ct_agg.total_transferred_out, 0) AS total_transferred_out,
+             COALESCE(ct_agg.pending_requests, 0) AS pending_requests
       FROM cash_registers cr
       JOIN branches b ON b.id = cr.branch_id
+      LEFT JOIN (
+        SELECT from_register_id,
+               SUM(CASE WHEN status = 'completed' THEN amount ELSE 0 END) AS total_transferred_out,
+               COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending_requests
+        FROM cash_transfers
+        GROUP BY from_register_id
+      ) ct_agg ON ct_agg.from_register_id = cr.id
       WHERE 1=1
     `;
     const params = [];
@@ -184,7 +185,17 @@ router.get('/branch-safe', requireAuth, requireRole(['super_admin', 'admin', 'su
       return res.status(400).json({ success: false, message: 'Branch ID is required' });
     }
 
-    let [safe] = await query(`SELECT * FROM branch_safes WHERE branch_id = $1`, [branchId]);
+    let [[safe], recentTransactions] = await Promise.all([
+      query(`SELECT * FROM branch_safes WHERE branch_id = $1`, [branchId]),
+      query(
+        `SELECT tt.*, u.full_name AS created_by_name
+         FROM treasury_transactions tt
+         LEFT JOIN users u ON u.id = tt.created_by
+         WHERE tt.branch_id = $1
+         ORDER BY tt.created_at DESC LIMIT 20`,
+        [branchId]
+      )
+    ]);
     if (!safe) {
       const [branch] = await query(`SELECT branch_name FROM branches WHERE id = $1`, [branchId]);
       const [created] = await query(
@@ -199,15 +210,6 @@ router.get('/branch-safe', requireAuth, requireRole(['super_admin', 'admin', 'su
     const visa = parseFloat(safe.visa_balance || 0);
     const transfer = parseFloat(safe.transfer_balance || 0);
     const total = Math.round((cash + visa + transfer) * 100) / 100;
-
-    const recentTransactions = await query(
-      `SELECT tt.*, u.full_name AS created_by_name
-       FROM treasury_transactions tt
-       LEFT JOIN users u ON u.id = tt.created_by
-       WHERE tt.branch_id = $1
-       ORDER BY tt.created_at DESC LIMIT 20`,
-      [branchId]
-    );
 
     return res.json({
       success: true,
@@ -348,9 +350,6 @@ const handleGetTransfers = async (req, res) => {
     }
 
     const countSql = `SELECT COUNT(*) AS total FROM cash_transfers ct ${where}`;
-    const [countRow] = await query(countSql, params);
-    const total = parseInt(countRow.total || 0, 10);
-
     const dataSql = `
       SELECT ct.*,
              fb.branch_name AS from_branch_name, fb.branch_code AS from_branch_code,
@@ -366,7 +365,11 @@ const handleGetTransfers = async (req, res) => {
       ORDER BY ct.requested_at DESC
       LIMIT ${parseInt(limit, 10)} OFFSET ${offset}
     `;
-    const rows = await query(dataSql, params);
+    const [[countRow], rows] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, params)
+    ]);
+    const total = parseInt(countRow.total || 0, 10);
 
     return res.json({
       success: true,
@@ -1167,7 +1170,31 @@ router.get('/main-safe-ledger', requireAuth, requireRole(['super_admin', 'admin'
 // ────────────────────────────────────────────────────
 router.get('/analytics', requireAuth, requireRole(['super_admin', 'admin']), async (req, res) => {
   try {
-    const { safe } = await getMainWarehouseSafe();
+    const [{ safe }, expenseRows, dailyTrend] = await Promise.all([
+      getMainWarehouseSafe(),
+      query(`
+        SELECT 
+          COALESCE(category, 'other') AS category,
+          COALESCE(subcategory, category, 'مصروفات أخرى') AS subcategory,
+          COUNT(*) AS tx_count,
+          SUM(amount) AS total_amount
+        FROM expenses
+        WHERE status = 'approved' AND expense_date >= CURRENT_DATE - INTERVAL '30 days'
+        GROUP BY category, subcategory
+        ORDER BY total_amount DESC
+        LIMIT 10
+      `),
+      query(`
+        SELECT 
+          TO_CHAR(tt.created_at, 'YYYY-MM-DD') AS day,
+          COALESCE(SUM(CASE WHEN tt.destination_account = 'main_warehouse_safe' AND tt.payment_method != 'channel_transfer' THEN tt.amount ELSE 0 END), 0) AS inflows,
+          COALESCE(SUM(CASE WHEN tt.destination_account != 'main_warehouse_safe' AND tt.payment_method != 'channel_transfer' THEN tt.amount ELSE 0 END), 0) AS outflows
+        FROM treasury_transactions tt
+        WHERE tt.created_at >= CURRENT_DATE - INTERVAL '14 days'
+        GROUP BY TO_CHAR(tt.created_at, 'YYYY-MM-DD')
+        ORDER BY day ASC
+      `)
+    ]);
 
     // 1. Channel Distribution
     const cash = parseFloat(safe.cash_balance || 0);
@@ -1180,32 +1207,6 @@ router.get('/analytics', requireAuth, requireRole(['super_admin', 'admin']), asy
       { name: 'حساب بنكي / فيزا', key: 'visa', value: visa, percent: total > 0 ? Math.round((visa / total) * 100) : 0, color: '#0284c7' },
       { name: 'محافظ / تحويلات', key: 'transfer', value: transfer, percent: total > 0 ? Math.round((transfer / total) * 100) : 0, color: '#8b5cf6' }
     ];
-
-    // 2. Expense Category breakdown (last 30 days)
-    const expenseRows = await query(`
-      SELECT 
-        COALESCE(category, 'other') AS category,
-        COALESCE(subcategory, category, 'مصروفات أخرى') AS subcategory,
-        COUNT(*) AS tx_count,
-        SUM(amount) AS total_amount
-      FROM expenses
-      WHERE status = 'approved' AND expense_date >= CURRENT_DATE - INTERVAL '30 days'
-      GROUP BY category, subcategory
-      ORDER BY total_amount DESC
-      LIMIT 10
-    `);
-
-    // 3. Daily Cash Flow Trend (last 14 days)
-    const dailyTrend = await query(`
-      SELECT 
-        TO_CHAR(tt.created_at, 'YYYY-MM-DD') AS day,
-        COALESCE(SUM(CASE WHEN tt.destination_account = 'main_warehouse_safe' AND tt.payment_method != 'channel_transfer' THEN tt.amount ELSE 0 END), 0) AS inflows,
-        COALESCE(SUM(CASE WHEN tt.destination_account != 'main_warehouse_safe' AND tt.payment_method != 'channel_transfer' THEN tt.amount ELSE 0 END), 0) AS outflows
-      FROM treasury_transactions tt
-      WHERE tt.created_at >= CURRENT_DATE - INTERVAL '14 days'
-      GROUP BY TO_CHAR(tt.created_at, 'YYYY-MM-DD')
-      ORDER BY day ASC
-    `);
 
     return res.json({
       success: true,
@@ -1231,11 +1232,14 @@ router.get('/analytics', requireAuth, requireRole(['super_admin', 'admin']), asy
  */
 router.get('/withdrawal-reasons', requireAuth, async (req, res) => {
   try {
-    const reasons = await query(`
-      SELECT * FROM withdrawal_reasons
-      WHERE is_active = true
-      ORDER BY id ASC
-    `);
+    const redis = require('../../shared/redis');
+    const reasons = await redis.getOrSet('swm:cache:withdrawal-reasons', 600, async () => {
+      return query(`
+        SELECT * FROM withdrawal_reasons
+        WHERE is_active = true
+        ORDER BY id ASC
+      `);
+    });
     return res.json({ success: true, data: reasons });
   } catch (err) {
     console.error('Fetch withdrawal reasons error:', err);
@@ -1277,6 +1281,13 @@ router.post('/withdrawal-reasons', requireAuth, requireRole(['super_admin', 'adm
         );
       }
     } catch (e) {}
+
+    await require('../../shared/redis').del(
+      'swm:cache:withdrawal-reasons',
+      'swm:cache:pos-expense-cats',
+      'swm:cache:pos-settings',
+      'swm:cache:store-settings'
+    );
 
     return res.status(201).json({
       success: true,

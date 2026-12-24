@@ -151,7 +151,7 @@ router.get('/', requireAuth, async (req, res) => {
     }
 
     // Query Total Count (fast index count) and Data in parallel
-    const countSql = `SELECT COUNT(DISTINCT p.id) AS total FROM products p ${whereSql}`;
+    const countSql = `SELECT COUNT(*) AS total FROM products p ${whereSql}`;
 
     // High-speed CTE pagination: filter & paginate first, then aggregate ONLY the 50 items
     const dataSql = `
@@ -298,22 +298,23 @@ router.get('/stock-alerts', requireAuth, async (req, res) => {
       ORDER BY COALESCE(ib.available_qty, 0) ASC, p.product_name ASC
     `;
 
-    const items = await query(sql, params);
-
-    // Global counts across the branch without search/filter restriction
-    const [counts] = await query(`
-      SELECT 
-        COUNT(CASE WHEN COALESCE(ib.available_qty, 0) = 0 THEN 1 END)::int AS out_of_stock,
-        COUNT(CASE WHEN COALESCE(ib.available_qty, 0) > 0 AND COALESCE(ib.available_qty, 0) <= 2 THEN 1 END)::int AS low_stock,
-        COUNT(*)::int AS total_alerts
-      FROM products p
-      LEFT JOIN product_variants v ON v.product_id = p.id
-      LEFT JOIN inventory_balances ib ON ib.product_id = p.id
-        AND (ib.variant_id = v.id OR (ib.variant_id IS NULL AND v.id IS NULL))
-        AND ib.branch_id = $1
-      WHERE p.status = 'active'
-        AND COALESCE(ib.available_qty, 0) <= 2
-    `, [targetBranchId]);
+    const [items, countsRows] = await Promise.all([
+      query(sql, params),
+      query(`
+        SELECT 
+          COUNT(CASE WHEN COALESCE(ib.available_qty, 0) = 0 THEN 1 END)::int AS out_of_stock,
+          COUNT(CASE WHEN COALESCE(ib.available_qty, 0) > 0 AND COALESCE(ib.available_qty, 0) <= 2 THEN 1 END)::int AS low_stock,
+          COUNT(*)::int AS total_alerts
+        FROM products p
+        LEFT JOIN product_variants v ON v.product_id = p.id
+        LEFT JOIN inventory_balances ib ON ib.product_id = p.id
+          AND (ib.variant_id = v.id OR (ib.variant_id IS NULL AND v.id IS NULL))
+          AND ib.branch_id = $1
+        WHERE p.status = 'active'
+          AND COALESCE(ib.available_qty, 0) <= 2
+      `, [targetBranchId])
+    ]);
+    const counts = countsRows[0];
 
     return res.json({
       success: true,
@@ -413,13 +414,7 @@ router.get('/ecom-warehouse-stock', requireAuth, requireRole(['super_admin', 'ad
         ${havingSql}
       ) sub
     `;
-    const [countResult, products] = await Promise.all([
-      query(countSql, params),
-      query(dataSql, params)
-    ]);
-    const total = parseInt(countResult[0]?.total || 0, 10);
-
-    // Query high-level statistics for this warehouse
+    // Query high-level statistics for this warehouse and target branch info in parallel
     const statsSql = `
       SELECT 
         COUNT(DISTINCT p.id) AS total_products,
@@ -430,10 +425,13 @@ router.get('/ecom-warehouse-stock', requireAuth, requireRole(['super_admin', 'ad
       JOIN inventory_balances ib ON ib.product_id = p.id AND ib.branch_id = $1
       WHERE p.status = 'active'
     `;
-    const [stats] = await query(statsSql, [targetBranchId]);
-
-    // Query target branch info
-    const [branchInfo] = await query(`SELECT id, branch_name, branch_code FROM branches WHERE id = $1`, [targetBranchId]);
+    const [countResult, products, [stats], [branchInfo]] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, params),
+      query(statsSql, [targetBranchId]),
+      query(`SELECT id, branch_name, branch_code FROM branches WHERE id = $1`, [targetBranchId])
+    ]);
+    const total = parseInt(countResult[0]?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -737,6 +735,10 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_ma
 
       return productId;
     });
+
+    try {
+      await redis.delByPrefix('ecp:cache:');
+    } catch (e) {}
 
     logActivity({
       userId: req.user.id,
@@ -1357,6 +1359,10 @@ router.post('/:id/variants', requireAuth, requireRole(['super_admin', 'admin', '
       RETURNING *`,
       [id, finalSku, variantBarcode, cleanColor, cleanSize, material || null, persistedImageUrl, vSelling, vCost, vWholesale, vSale]
     );
+
+    try {
+      await redis.delByPrefix('ecp:cache:');
+    } catch (e) {}
 
     logActivity({
       userId: req.user.id,

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, memo } from 'react';
 import { Card, Input, Button, Tag, Space, Typography, Modal, Form, Tooltip, InputNumber, AutoComplete, Spin } from 'antd';
 import {
   PhoneOutlined,
@@ -15,7 +15,7 @@ import { antMessage as message } from '../utils/antAppBridge';
 
 const { Text } = Typography;
 
-export default function CustomerLookup({
+const CustomerLookup = memo(function CustomerLookup({
   loyaltySettings,
   cartTotal = 0,
   selectedCustomer,
@@ -423,4 +423,6 @@ export default function CustomerLookup({
       </Modal>
     </div>
   );
-}
+});
+
+export default CustomerLookup;

@@ -41,34 +41,28 @@ const EGYPT_GOVERNORATES = [
  */
 router.get('/shipping-rates', async (req, res) => {
   try {
-    const cacheKey = 'ecp:cache:shipping-rates';
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
-      return res.json(JSON.parse(cached));
-    }
+    const payload = await redis.getOrSet('ecp:cache:shipping-rates', 600, async () => {
+      const dbRates = await query(`
+        SELECT city_code AS code, city_name AS name_ar, city_name AS name_en, shipping_fee, estimated_days
+        FROM ecp_shipping_rates
+        WHERE is_active = true
+        ORDER BY id ASC
+      `);
 
-    const dbRates = await query(`
-      SELECT city_code AS code, city_name AS name_ar, city_name AS name_en, shipping_fee, estimated_days
-      FROM ecp_shipping_rates
-      WHERE is_active = true
-      ORDER BY id ASC
-    `);
+      const rates = dbRates.length > 0 ? dbRates.map(r => ({
+        code: r.code,
+        name_ar: r.name_ar,
+        name_en: r.name_en,
+        shipping_fee: parseFloat(r.shipping_fee),
+        estimated_days: r.estimated_days
+      })) : EGYPT_GOVERNORATES;
 
-    const rates = dbRates.length > 0 ? dbRates.map(r => ({
-      code: r.code,
-      name_ar: r.name_ar,
-      name_en: r.name_en,
-      shipping_fee: parseFloat(r.shipping_fee),
-      estimated_days: r.estimated_days
-    })) : EGYPT_GOVERNORATES;
-
-    const payload = {
-      success: true,
-      data: rates,
-      free_shipping_threshold: 1500
-    };
-    await redis.setex(cacheKey, 600, JSON.stringify(payload));
+      return {
+        success: true,
+        data: rates,
+        free_shipping_threshold: 1500
+      };
+    });
     res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.json(payload);
   } catch (err) {
@@ -86,21 +80,15 @@ router.get('/shipping-rates', async (req, res) => {
  */
 router.get('/payment-methods', async (req, res) => {
   try {
-    const cacheKey = 'ecp:cache:payment-methods';
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
-      return res.json({ success: true, data: JSON.parse(cached) });
-    }
-
-    const methods = await query(`
-      SELECT id, method_key, name_ar, name_en, provider,
-             account_number, account_name, instructions, requires_receipt, display_order
-      FROM ecp_payment_methods
-      WHERE is_active = true
-      ORDER BY display_order ASC, id ASC
-    `);
-    await redis.setex(cacheKey, 600, JSON.stringify(methods));
+    const methods = await redis.getOrSet('ecp:cache:payment-methods', 600, async () => {
+      return query(`
+        SELECT id, method_key, name_ar, name_en, provider,
+               account_number, account_name, instructions, requires_receipt, display_order
+        FROM ecp_payment_methods
+        WHERE is_active = true
+        ORDER BY display_order ASC, id ASC
+      `);
+    });
     res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.json({ success: true, data: methods });
   } catch (err) {
@@ -178,11 +166,27 @@ router.post('/order', async (req, res) => {
       });
     }
 
-    // Check if selected payment method requires a transfer receipt
-    const [configuredMethod] = await query(
-      `SELECT method_key, name_ar, requires_receipt FROM ecp_payment_methods WHERE method_key = $1 LIMIT 1`,
-      [payment_method]
-    );
+    // Run pre-transaction lookups in parallel (payment method, shipping rate, cart items)
+    const [[configuredMethod], rateResult, cartItems] = await Promise.all([
+      query(
+        `SELECT method_key, name_ar, requires_receipt FROM ecp_payment_methods WHERE method_key = $1 LIMIT 1`,
+        [payment_method]
+      ),
+      query(
+        `SELECT city_name, shipping_fee FROM ecp_shipping_rates
+         WHERE is_active = true AND (city_name = $1 OR city_code = $1) LIMIT 1`,
+        [governorate]
+      ).catch(() => []),
+      query(
+        `SELECT ci.*, p.product_name, p.product_code, p.cost_price,
+                pv.variant_sku, pv.color, pv.size
+         FROM ecp_cart_items ci
+         JOIN products p ON p.id = ci.product_id
+         LEFT JOIN product_variants pv ON pv.id = ci.variant_id
+         WHERE ci.cart_id = $1`,
+        [cart_id]
+      )
+    ]);
 
     const isReceiptRequired = configuredMethod ? configuredMethod.requires_receipt : (payment_method !== 'cod');
 
@@ -196,28 +200,11 @@ router.post('/order', async (req, res) => {
     // Calculate shipping cost based on governorate
     let shippingCost = 50;
     let governorateName = governorate;
-
-    try {
-      const [rate] = await query(
-        `SELECT city_name, shipping_fee FROM ecp_shipping_rates
-         WHERE is_active = true AND (city_name = $1 OR city_code = $1) LIMIT 1`,
-        [governorate]
-      );
-      if (rate) {
-        shippingCost = parseFloat(rate.shipping_fee);
-        governorateName = rate.city_name || governorate;
-      } else {
-        const fallbackGov = EGYPT_GOVERNORATES.find(
-          (g) => g.name_ar === governorate || g.name_en.toLowerCase() === governorate.toLowerCase() || g.code === governorate
-        );
-        if (fallbackGov) {
-          shippingCost = fallbackGov.shipping_fee;
-          governorateName = fallbackGov.name_ar;
-        } else {
-          shippingCost = 50;
-        }
-      }
-    } catch (e) {
+    const rate = rateResult?.[0];
+    if (rate) {
+      shippingCost = parseFloat(rate.shipping_fee);
+      governorateName = rate.city_name || governorate;
+    } else {
       const fallbackGov = EGYPT_GOVERNORATES.find(
         (g) => g.name_ar === governorate || g.name_en.toLowerCase() === governorate.toLowerCase() || g.code === governorate
       );
@@ -228,17 +215,6 @@ router.post('/order', async (req, res) => {
         shippingCost = 50;
       }
     }
-
-    // Fetch cart items
-    const cartItems = await query(
-      `SELECT ci.*, p.product_name, p.product_code, p.cost_price,
-              pv.variant_sku, pv.color, pv.size
-       FROM ecp_cart_items ci
-       JOIN products p ON p.id = ci.product_id
-       LEFT JOIN product_variants pv ON pv.id = ci.variant_id
-       WHERE ci.cart_id = $1`,
-      [cart_id]
-    );
 
     if (cartItems.length === 0) {
       return res.status(400).json({ success: false, message: 'سلة التسوق فارغة' });
@@ -395,18 +371,16 @@ router.post('/order', async (req, res) => {
         );
       }
 
-      // 3. Insert items into ecp_order_items
-      for (const it of cartItems) {
-        const unitPrice = parseFloat(it.unit_price) || 0;
-        const lineTotal = unitPrice * it.quantity;
-        const variantDesc = [it.color, it.size].filter(Boolean).join(' - ') || null;
-
-        await client.query(
-          `INSERT INTO ecp_order_items (
-            order_id, product_id, variant_id, product_name, product_sku,
-            variant_desc, quantity, unit_price, unit_cost, line_total
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-          [
+      // 3. Multi-row bulk insert into ecp_order_items
+      if (cartItems.length > 0) {
+        const itemValuesSql = cartItems
+          .map((_, idx) => `($${idx * 10 + 1}, $${idx * 10 + 2}, $${idx * 10 + 3}, $${idx * 10 + 4}, $${idx * 10 + 5}, $${idx * 10 + 6}, $${idx * 10 + 7}, $${idx * 10 + 8}, $${idx * 10 + 9}, $${idx * 10 + 10})`)
+          .join(', ');
+        const itemParams = cartItems.flatMap((it) => {
+          const unitPrice = parseFloat(it.unit_price) || 0;
+          const lineTotal = unitPrice * it.quantity;
+          const variantDesc = [it.color, it.size].filter(Boolean).join(' - ') || null;
+          return [
             order.id,
             it.product_id,
             it.variant_id,
@@ -417,7 +391,14 @@ router.post('/order', async (req, res) => {
             unitPrice,
             parseFloat(it.cost_price || 0),
             lineTotal
-          ]
+          ];
+        });
+        await client.query(
+          `INSERT INTO ecp_order_items (
+            order_id, product_id, variant_id, product_name, product_sku,
+            variant_desc, quantity, unit_price, unit_cost, line_total
+          ) VALUES ${itemValuesSql}`,
+          itemParams
         );
       }
 
@@ -444,8 +425,13 @@ router.post('/order', async (req, res) => {
       return order;
     });
 
-    // 6. Release Redis temporary hold now that DB deduction is permanent
-    await releaseCartReservation(cart_id, ONLINE_BRANCH_ID, cartItems);
+    // 6. Release Redis temporary hold and invalidate affected caches in parallel
+    await Promise.all([
+      releaseCartReservation(cart_id, ONLINE_BRANCH_ID, cartItems),
+      redis.del('swm:cache:orders:pending-count'),
+      redis.delByPrefix('ecp:cache:catalog:'),
+      redis.delByPrefix('ecp:cache:product:')
+    ]);
 
     logActivity({
       userId: null,

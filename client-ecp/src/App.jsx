@@ -1,4 +1,4 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import { Layout, App as AntdApp, Spin } from 'antd';
 import Navbar from './components/Navbar';
@@ -30,17 +30,23 @@ export default function App() {
   const [cartDrawerVisible, setCartDrawerVisible] = useState(false);
   const [cartBounce, setCartBounce] = useState(false);
   const [feedbackPos, setFeedbackPos] = useState(null);
+  const cartRef = useRef(cart);
+  const bounceTimerRef = useRef(null);
+  const feedbackTimerRef = useRef(null);
+  cartRef.current = cart;
+
+  useEffect(() => {
+    return () => {
+      if (bounceTimerRef.current) clearTimeout(bounceTimerRef.current);
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     trackPageView(location.pathname);
   }, [location.pathname]);
 
-  useEffect(() => {
-    fetchCart();
-    fetchStoreSettings();
-  }, []);
-
-  const fetchStoreSettings = async () => {
+  const fetchStoreSettings = useCallback(async () => {
     try {
       const res = await api.get('/api/ecp/catalog/store-settings');
       if (res.data?.success && res.data?.data) {
@@ -49,9 +55,9 @@ export default function App() {
     } catch (err) {
       console.error('Store settings fetch error:', err);
     }
-  };
+  }, []);
 
-  const fetchCart = async () => {
+  const fetchCart = useCallback(async () => {
     try {
       const res = await api.get('/api/ecp/cart');
       if (res.data.success) {
@@ -60,16 +66,37 @@ export default function App() {
     } catch (err) {
       console.error('Cart fetch error:', err);
     }
-  };
+  }, []);
 
-  const handleAddToCart = async (item) => {
+  useEffect(() => {
+    Promise.all([fetchCart(), fetchStoreSettings()]);
+  }, [fetchCart, fetchStoreSettings]);
+
+  // Preload likely next route chunks during browser idle time for instant navigation
+  useEffect(() => {
+    const preload = () => {
+      import('./pages/Catalog');
+      import('./pages/ProductDetail');
+    };
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(preload, { timeout: 2500 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = setTimeout(preload, 1800);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const handleOpenCart = useCallback(() => setCartDrawerVisible(true), []);
+  const handleCloseCart = useCallback(() => setCartDrawerVisible(false), []);
+
+  const handleAddToCart = useCallback(async (item) => {
     const triggerPos = item._triggerPos || null;
     const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
     const prodId = item.product_id || item.id;
     const variantId = item.variant_id || null;
 
     // Preserve previous cart snapshot for rollback on failure
-    const prevCartSnapshot = cart;
+    const prevCartSnapshot = cartRef.current;
 
     // 1. REAL-TIME 0ms OPTIMISTIC UI UPDATE (Instant feedback for customer)
     setCart((prev) => {
@@ -117,18 +144,20 @@ export default function App() {
       };
     });
 
-    // 2. REAL-TIME 0ms FEEDBACK & BOUNCE
+    // 2. REAL-TIME 0ms FEEDBACK & BOUNCE (debounced timers prevent flicker on rapid clicks)
     setCartBounce(true);
-    setTimeout(() => setCartBounce(false), 650);
+    if (bounceTimerRef.current) clearTimeout(bounceTimerRef.current);
+    bounceTimerRef.current = setTimeout(() => setCartBounce(false), 650);
 
     if (triggerPos) {
       setFeedbackPos(triggerPos);
-      setTimeout(() => setFeedbackPos(null), 1200);
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = setTimeout(() => setFeedbackPos(null), 1200);
     } else {
       message.success('تمت إضافة المنتج إلى السلة');
     }
 
-    // Telemetry: record add to cart event
+    // Telemetry: record add to cart event (queued on idle, 0ms blocking)
     trackAddToCart({ ...item, quantity: qty, product_id: prodId, variant_id: variantId });
 
     // 3. BACKGROUND PERSISTENCE & DIRECT RECONCILIATION (No secondary round-trip)
@@ -148,7 +177,7 @@ export default function App() {
       setCart(prevCartSnapshot);
       message.error(err.response?.data?.message || 'عذراً، تعذر إضافة المنتج للسلة');
     }
-  };
+  }, [message]);
 
   const isAdminRoute = (pathname) => {
     return (
@@ -189,7 +218,7 @@ export default function App() {
       <AnnouncementBar settings={storeSettings} />
       <Navbar
         cartCount={cart?.items_count || 0}
-        onOpenCart={() => setCartDrawerVisible(true)}
+        onOpenCart={handleOpenCart}
         cartBounce={cartBounce}
         settings={storeSettings}
       />
@@ -206,10 +235,10 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Home onAddToCart={handleAddToCart} storeSettings={storeSettings} />} />
             <Route path="/catalog" element={<Catalog onAddToCart={handleAddToCart} />} />
-            <Route path="/product/:slug" element={<ProductDetail onAddToCart={handleAddToCart} />} />
+            <Route path="/product/:slug" element={<ProductDetail onAddToCart={handleAddToCart} storeSettings={storeSettings} />} />
             <Route path="/checkout" element={<Checkout cart={cart} onRefreshCart={fetchCart} />} />
-            <Route path="/order-success/:orderNumber" element={<OrderSuccess />} />
-            <Route path="/contact" element={<Contact />} />
+            <Route path="/order-success/:orderNumber" element={<OrderSuccess storeSettings={storeSettings} />} />
+            <Route path="/contact" element={<Contact storeSettings={storeSettings} />} />
             <Route path="/branches" element={<Branches />} />
             <Route path="*" element={<Home onAddToCart={handleAddToCart} storeSettings={storeSettings} />} />
           </Routes>
@@ -219,7 +248,7 @@ export default function App() {
 
       <CartDrawer
         visible={cartDrawerVisible}
-        onClose={() => setCartDrawerVisible(false)}
+        onClose={handleCloseCart}
         cart={cart}
         setCart={setCart}
         onRefreshCart={fetchCart}
@@ -229,7 +258,7 @@ export default function App() {
       {(!location.pathname.startsWith('/product/') && location.pathname !== '/checkout') && (
         <MobileBottomNav
           cartCount={cart?.items_count || 0}
-          onOpenCart={() => setCartDrawerVisible(true)}
+          onOpenCart={handleOpenCart}
           cartBounce={cartBounce}
         />
       )}

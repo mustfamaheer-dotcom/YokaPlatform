@@ -4,7 +4,7 @@ import { Truck, RotateCcw, Award, Headphones } from 'lucide-react';
 
 const { Text, Title } = Typography;
 
-export default function TrustBar({ settings }) {
+function TrustBar({ settings }) {
   const isEnabled = settings?.trust_bar_enabled !== 'false';
   if (!isEnabled) return null;
 
@@ -116,3 +116,5 @@ export default function TrustBar({ settings }) {
     </section>
   );
 }
+
+export default React.memo(TrustBar);

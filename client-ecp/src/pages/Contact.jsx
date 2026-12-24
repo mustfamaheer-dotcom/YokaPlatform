@@ -20,46 +20,45 @@ import SEO from '../components/SEO';
 
 const { Title, Text, Paragraph } = Typography;
 
-export default function Contact() {
+export default function Contact({ storeSettings: externalSettings }) {
   const { message } = AntdApp.useApp();
-  const [storeSettings, setStoreSettings] = useState({
+  const [localSettings, setLocalSettings] = useState({
     contact_phone: '01000000000',
     contact_whatsapp: '01000000000'
   });
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
 
+  const storeSettings = externalSettings || localSettings;
+
   useEffect(() => {
-    fetchSettings();
-    fetchBranches();
+    let cancelled = false;
+    const loadContactData = async () => {
+      try {
+        const [branchRes, settingsRes] = await Promise.all([
+          api.get('/api/ecp/catalog/branches').catch(() => null),
+          externalSettings ? Promise.resolve(null) : api.get('/api/ecp/catalog/store-settings').catch(() => null)
+        ]);
+        if (cancelled) return;
+        if (branchRes?.data?.success && Array.isArray(branchRes?.data?.data)) {
+          setBranches(branchRes.data.data);
+        }
+        if (settingsRes?.data?.success && settingsRes?.data?.data) {
+          setLocalSettings({
+            contact_phone: settingsRes.data.data.contact_phone || '01000000000',
+            contact_whatsapp: settingsRes.data.data.contact_whatsapp || '01000000000'
+          });
+        }
+      } catch (err) {
+        console.error('Failed to load contact page data:', err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    loadContactData();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const fetchBranches = async () => {
-    try {
-      const res = await api.get('/api/ecp/catalog/branches');
-      if (res.data?.success && Array.isArray(res.data?.data)) {
-        setBranches(res.data.data);
-      }
-    } catch (err) {
-      console.error('Failed to load branches in Contact:', err);
-    }
-  };
-
-  const fetchSettings = async () => {
-    try {
-      const res = await api.get('/api/ecp/catalog/store-settings');
-      if (res.data?.success && res.data?.data) {
-        setStoreSettings({
-          contact_phone: res.data.data.contact_phone || '01000000000',
-          contact_whatsapp: res.data.data.contact_whatsapp || '01000000000'
-        });
-      }
-    } catch (err) {
-      console.error('Failed to load store settings in Contact:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const contactPhone = storeSettings.contact_phone || '01000000000';
   const contactWhatsapp = storeSettings.contact_whatsapp || '01000000000';
@@ -179,7 +178,7 @@ export default function Contact() {
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
-              transition: 'all 0.25s ease'
+              transition: 'transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease'
             }}
             styles={{
               body: {
@@ -305,7 +304,7 @@ export default function Contact() {
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
-              transition: 'all 0.25s ease'
+              transition: 'transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease'
             }}
             styles={{
               body: {

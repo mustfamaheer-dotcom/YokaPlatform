@@ -19,6 +19,9 @@ export default defineConfig(({ command, mode }) => ({
       'Access-Control-Allow-Headers': 'X-Requested-With, content-type, Authorization'
     }
   },
+  optimizeDeps: {
+    include: ['react', 'react-dom', 'react-router-dom', 'antd', 'axios', 'dayjs', 'zustand']
+  },
   build: {
     chunkSizeWarningLimit: 800,
     rollupOptions: {
@@ -28,7 +31,10 @@ export default defineConfig(({ command, mode }) => ({
           antd: ['antd', '@ant-design/icons'],
           charts: ['recharts'],
           icons: ['lucide-react'],
-          utils: ['axios', 'zustand']
+          utils: ['axios', 'zustand'],
+          dayjs: ['dayjs'],
+          barcode: ['jsbarcode'],
+          firebase: ['firebase/app', 'firebase/messaging']
         }
       }
     }

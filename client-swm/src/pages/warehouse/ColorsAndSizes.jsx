@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useDeferredValue, memo } from 'react';
 import {
   Card,
   Row,
@@ -117,6 +117,168 @@ const PRESET_SIZE_RUNS = {
   }
 };
 
+const LETTER_SIZE_RE = /^[A-Za-z]+$/;
+const NUMBER_SIZE_RE = /^\d+(\.\d+)?$/;
+const FREE_SIZE_RE = /free|one|موحد/i;
+
+function isDarkHex(hexCode) {
+  if (!hexCode || !hexCode.startsWith('#')) return false;
+  const c = hexCode.replace('#', '');
+  const r = parseInt(c.substr(0, 2), 16);
+  const g = parseInt(c.substr(2, 2), 16);
+  const b = parseInt(c.substr(4, 2), 16);
+  const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+  return brightness < 128;
+}
+
+const ColorCard = memo(function ColorCard({
+  color,
+  onCopyCode,
+  onToggleStatus,
+  onEdit,
+  onClone,
+  onDelete
+}) {
+  const hex = color.code || '#1E293B';
+  const dark = isDarkHex(hex);
+  const isActive = color.status === 'active';
+
+  return (
+    <Col xs={24} sm={12} md={8} lg={6} xl={4.8} style={{ contentVisibility: 'auto', containIntrinsicSize: '0 220px' }}>
+      <Card
+        hoverable
+        style={{
+          borderRadius: 12,
+          border: '1px solid #E2E8F0',
+          overflow: 'hidden',
+          transition: 'border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease',
+          opacity: isActive ? 1 : 0.65
+        }}
+        styles={{ body: { padding: '14px' } }}
+      >
+        {/* Color Header Swatch */}
+        <div
+          style={{
+            height: 75,
+            borderRadius: 8,
+            backgroundColor: hex,
+            border: '1.5px solid rgba(0, 0, 0, 0.08)',
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'space-between',
+            padding: '8px 10px',
+            position: 'relative',
+            marginBottom: 12,
+            boxShadow: 'inset 0 1px 3px rgba(0, 0, 0, 0.1)'
+          }}
+        >
+          <Tooltip title="نسخ الكود اللوني">
+            <Tag
+              onClick={(e) => {
+                e.stopPropagation();
+                onCopyCode(hex);
+              }}
+              style={{
+                backgroundColor: dark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(0, 0, 0, 0.1)',
+                color: dark ? '#FFFFFF' : '#0F172A',
+                border: 'none',
+                fontWeight: 700,
+                fontSize: 11,
+                cursor: 'pointer',
+                margin: 0,
+                direction: 'ltr'
+              }}
+            >
+              {hex}
+            </Tag>
+          </Tooltip>
+
+          <Tag
+            color={isActive ? 'success' : 'default'}
+            style={{ margin: 0, fontSize: 10, fontWeight: 700 }}
+          >
+            {isActive ? 'نشط' : 'معطل'}
+          </Tag>
+        </div>
+
+        {/* Info */}
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text strong style={{ fontSize: 15, color: '#0F172A' }}>
+              {color.name}
+            </Text>
+            <span style={{ fontSize: 11, color: '#94A3B8' }}>
+              #{color.display_order || 0}
+            </span>
+          </div>
+
+          <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Package size={13} color="#64748B" />
+            <span style={{ fontSize: 12, color: '#64748B' }}>
+              المستخدم في المخزون:{' '}
+              <strong style={{ color: Number(color.usage_count) > 0 ? '#16A34A' : '#94A3B8' }}>
+                {color.usage_count || 0} صنف
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Card Actions */}
+        <div
+          style={{
+            borderTop: '1px solid #F1F5F9',
+            paddingTop: 10,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between'
+          }}
+        >
+          <Tooltip title={isActive ? 'تعطيل اللون' : 'تفعيل اللون'}>
+            <Switch
+              size="small"
+              checked={isActive}
+              onChange={(chk) => onToggleStatus(color, chk)}
+            />
+          </Tooltip>
+
+          <Space size={4}>
+            <Button
+              type="text"
+              size="small"
+              icon={<Edit3 size={14} color="#0284c7" />}
+              onClick={() => onEdit(color)}
+              title="تعديل"
+            />
+            <Button
+              type="text"
+              size="small"
+              icon={<Copy size={14} color="#64748b" />}
+              onClick={() => onClone(color)}
+              title="تكرار"
+            />
+            <Popconfirm
+              title="حذف اللون"
+              description="هل أنت متأكد من حذف هذا اللون من النظام؟"
+              onConfirm={() => onDelete(color)}
+              okText="نعم، حذف"
+              cancelText="إلغاء"
+              okButtonProps={{ danger: true }}
+            >
+              <Button
+                type="text"
+                danger
+                size="small"
+                icon={<Trash2 size={14} />}
+                title="حذف"
+              />
+            </Popconfirm>
+          </Space>
+        </div>
+      </Card>
+    </Col>
+  );
+});
+
 export default function ColorsAndSizes({ currentUser }) {
   const { message, modal } = AntApp.useApp();
 
@@ -156,13 +318,14 @@ export default function ColorsAndSizes({ currentUser }) {
   const [loadingMatrix, setLoadingMatrix] = useState(false);
 
   // Load all colors & sizes & stats
-  const fetchAllAttributes = useCallback(async () => {
+  const fetchAllAttributes = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
+      const reqOpts = forceRefresh ? { forceRefresh: true } : undefined;
       const [colorsRes, sizesRes, analyticsRes] = await Promise.all([
-        api.get('/api/swm/attributes', { params: { type: 'color' } }),
-        api.get('/api/swm/attributes', { params: { type: 'size' } }),
-        api.get('/api/swm/attributes/analytics').catch(() => ({ data: { success: false } }))
+        api.get('/api/swm/attributes', { params: { type: 'color' }, ...reqOpts }),
+        api.get('/api/swm/attributes', { params: { type: 'size' }, ...reqOpts }),
+        api.get('/api/swm/attributes/analytics', reqOpts).catch(() => ({ data: { success: false } }))
       ]);
 
       if (colorsRes.data?.success) {
@@ -183,15 +346,18 @@ export default function ColorsAndSizes({ currentUser }) {
   }, [message]);
 
   useEffect(() => {
-    fetchAllAttributes();
+    fetchAllAttributes(false);
   }, [fetchAllAttributes]);
 
   // Load matrix samples on tab change
-  const fetchMatrixData = useCallback(async () => {
+  const fetchMatrixData = useCallback(async (forceRefresh = false) => {
     setLoadingMatrix(true);
     try {
       // Query recent products with variants to inspect attribute linkage
-      const res = await api.get('/api/swm/products', { params: { limit: 50, page: 1 } });
+      const res = await api.get('/api/swm/products', {
+        params: { limit: 50, page: 1 },
+        ...(forceRefresh ? { forceRefresh: true } : {})
+      });
       if (res.data?.success) {
         const prods = res.data.data?.products || [];
         const flattenedVariants = [];
@@ -219,12 +385,12 @@ export default function ColorsAndSizes({ currentUser }) {
 
   useEffect(() => {
     if (activeMainTab === 'matrix') {
-      fetchMatrixData();
+      fetchMatrixData(false);
     }
   }, [activeMainTab, fetchMatrixData]);
 
   // Open Create Modal
-  const handleOpenCreate = (type) => {
+  const handleOpenCreate = useCallback((type) => {
     setModalAttrType(type);
     setEditingAttr(null);
     attrForm.resetFields();
@@ -235,10 +401,10 @@ export default function ColorsAndSizes({ currentUser }) {
       display_order: (type === 'color' ? colors.length : sizes.length) + 1
     });
     setIsEditModalOpen(true);
-  };
+  }, [attrForm, colors.length, sizes.length]);
 
   // Open Edit Modal
-  const handleOpenEdit = (attr) => {
+  const handleOpenEdit = useCallback((attr) => {
     setModalAttrType(attr.attribute_type);
     setEditingAttr(attr);
     attrForm.resetFields();
@@ -250,7 +416,7 @@ export default function ColorsAndSizes({ currentUser }) {
       sync_variants: false
     });
     setIsEditModalOpen(true);
-  };
+  }, [attrForm]);
 
   // Save (Create or Update)
   const handleSaveAttribute = async () => {
@@ -290,7 +456,7 @@ export default function ColorsAndSizes({ currentUser }) {
   };
 
   // Toggle active/inactive status quickly
-  const handleToggleStatus = async (attr, checked) => {
+  const handleToggleStatus = useCallback(async (attr, checked) => {
     try {
       const newStatus = checked ? 'active' : 'inactive';
       const res = await api.put(`/api/swm/attributes/${attr.id}`, {
@@ -307,15 +473,15 @@ export default function ColorsAndSizes({ currentUser }) {
     } catch (err) {
       message.error(err.response?.data?.message || 'فشل تحديث حالة الخاصية');
     }
-  };
+  }, [message]);
 
   // Safe Delete Attribute
-  const handleDeleteAttribute = async (attr) => {
+  const handleDeleteAttribute = useCallback(async (attr) => {
     try {
       const res = await api.delete(`/api/swm/attributes/${attr.id}`);
       if (res.data?.success) {
         message.success('تم الحذف بنجاح');
-        fetchAllAttributes();
+        fetchAllAttributes(true);
       }
     } catch (err) {
       const errData = err.response?.data;
@@ -341,10 +507,10 @@ export default function ColorsAndSizes({ currentUser }) {
         message.error(errData?.message || 'فشل حذف الخاصية');
       }
     }
-  };
+  }, [message, modal, fetchAllAttributes, handleToggleStatus]);
 
   // Quick Duplicate / Clone Color or Size
-  const handleCloneAttribute = (attr) => {
+  const handleCloneAttribute = useCallback((attr) => {
     setModalAttrType(attr.attribute_type);
     setEditingAttr(null);
     attrForm.resetFields();
@@ -355,14 +521,14 @@ export default function ColorsAndSizes({ currentUser }) {
       status: 'active'
     });
     setIsEditModalOpen(true);
-  };
+  }, [attrForm]);
 
   // Copy code helper
-  const handleCopyCode = (text) => {
+  const handleCopyCode = useCallback((text) => {
     if (!text) return;
     navigator.clipboard?.writeText(text);
     message.success(`تم نسخ "${text}" للحافظة`);
-  };
+  }, [message]);
 
   // Handle Batch Add
   const handleExecuteBatchAdd = async () => {
@@ -421,13 +587,28 @@ export default function ColorsAndSizes({ currentUser }) {
     }
   };
 
+  // Deferred search queries keep typing silky-smooth
+  const deferredColorSearch = useDeferredValue(colorSearch);
+  const deferredSizeSearch = useDeferredValue(sizeSearch);
+  const deferredMatrixSearch = useDeferredValue(matrixSearch);
+
+  // O(1) color name -> hex code lookup for matrix table
+  const colorHexMap = useMemo(() => {
+    const map = new Map();
+    for (const c of colors) {
+      if (c.name) map.set(c.name.toLowerCase(), c.code);
+    }
+    return map;
+  }, [colors]);
+
   // Filtered Colors
   const filteredColors = useMemo(() => {
+    const q = deferredColorSearch.trim().toLowerCase();
     return colors.filter((c) => {
       const matchSearch =
-        !colorSearch ||
-        c.name.toLowerCase().includes(colorSearch.toLowerCase()) ||
-        (c.code && c.code.toLowerCase().includes(colorSearch.toLowerCase()));
+        !q ||
+        c.name.toLowerCase().includes(q) ||
+        (c.code && c.code.toLowerCase().includes(q));
 
       const matchStatus =
         colorStatusFilter === 'all' ||
@@ -436,15 +617,16 @@ export default function ColorsAndSizes({ currentUser }) {
 
       return matchSearch && matchStatus;
     });
-  }, [colors, colorSearch, colorStatusFilter]);
+  }, [colors, deferredColorSearch, colorStatusFilter]);
 
   // Filtered Sizes
   const filteredSizes = useMemo(() => {
+    const q = deferredSizeSearch.trim().toLowerCase();
     return sizes.filter((s) => {
       const matchSearch =
-        !sizeSearch ||
-        s.name.toLowerCase().includes(sizeSearch.toLowerCase()) ||
-        (s.code && s.code.toLowerCase().includes(sizeSearch.toLowerCase()));
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        (s.code && s.code.toLowerCase().includes(q));
 
       const matchStatus =
         sizeStatusFilter === 'all' ||
@@ -453,21 +635,21 @@ export default function ColorsAndSizes({ currentUser }) {
 
       let matchType = true;
       if (sizeTypeFilter === 'letters') {
-        matchType = /^[A-Za-z]+$/.test(s.name.trim());
+        matchType = LETTER_SIZE_RE.test(s.name.trim());
       } else if (sizeTypeFilter === 'numbers') {
-        matchType = /^\d+(\.\d+)?$/.test(s.name.trim());
+        matchType = NUMBER_SIZE_RE.test(s.name.trim());
       } else if (sizeTypeFilter === 'free') {
-        matchType = /free|one|موحد/i.test(s.name);
+        matchType = FREE_SIZE_RE.test(s.name);
       }
 
       return matchSearch && matchStatus && matchType;
     });
-  }, [sizes, sizeSearch, sizeStatusFilter, sizeTypeFilter]);
+  }, [sizes, deferredSizeSearch, sizeStatusFilter, sizeTypeFilter]);
 
   // Filtered Matrix Variants
   const filteredMatrixVariants = useMemo(() => {
+    const q = deferredMatrixSearch.trim().toLowerCase();
     return matrixVariants.filter((v) => {
-      const q = matrixSearch.toLowerCase();
       const matchText =
         !q ||
         (v.product_name && v.product_name.toLowerCase().includes(q)) ||
@@ -481,7 +663,272 @@ export default function ColorsAndSizes({ currentUser }) {
 
       return matchText && matchType;
     });
-  }, [matrixVariants, matrixSearch, matrixFilterType]);
+  }, [matrixVariants, deferredMatrixSearch, matrixFilterType]);
+
+  // Memoized Table Columns (prevents full AntD Table header/cell re-reconciliation on keystrokes)
+  const colorTableColumns = useMemo(() => [
+    {
+      title: 'معاينة اللون',
+      dataIndex: 'code',
+      key: 'swatch',
+      width: 100,
+      render: (code) => (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: '50%',
+              backgroundColor: code || '#000',
+              border: '1.5px solid rgba(0, 0, 0, 0.15)',
+              boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)'
+            }}
+          />
+        </div>
+      )
+    },
+    {
+      title: 'اسم اللون',
+      dataIndex: 'name',
+      key: 'name',
+      render: (name) => <strong style={{ color: '#0F172A' }}>{name}</strong>
+    },
+    {
+      title: 'الكود اللوني (Hex Code)',
+      dataIndex: 'code',
+      key: 'code',
+      render: (code) => (
+        <Tag
+          onClick={() => handleCopyCode(code)}
+          style={{ cursor: 'pointer', fontFamily: 'monospace', direction: 'ltr' }}
+        >
+          {code || 'غير محدد'}
+        </Tag>
+      )
+    },
+    {
+      title: 'الارتباط بالمنتجات والـ Variants',
+      dataIndex: 'usage_count',
+      key: 'usage_count',
+      sorter: (a, b) => (Number(a.usage_count) || 0) - (Number(b.usage_count) || 0),
+      render: (count) => (
+        <Tag color={Number(count) > 0 ? 'green' : 'default'} style={{ fontWeight: 700 }}>
+          {count || 0} صنف مرتبط
+        </Tag>
+      )
+    },
+    {
+      title: 'الترتيب',
+      dataIndex: 'display_order',
+      key: 'display_order',
+      width: 90,
+      sorter: (a, b) => (a.display_order || 0) - (b.display_order || 0)
+    },
+    {
+      title: 'الحالة',
+      dataIndex: 'status',
+      key: 'status',
+      width: 120,
+      render: (status, record) => (
+        <Switch
+          checkedChildren="نشط"
+          unCheckedChildren="معطل"
+          checked={status === 'active'}
+          onChange={(chk) => handleToggleStatus(record, chk)}
+        />
+      )
+    },
+    {
+      title: 'الإجراءات',
+      key: 'actions',
+      width: 140,
+      render: (_, record) => (
+        <Space size={6}>
+          <Button
+            size="small"
+            icon={<Edit3 size={13} />}
+            onClick={() => handleOpenEdit(record)}
+          >
+            تعديل
+          </Button>
+          <Popconfirm
+            title="حذف اللون"
+            description="هل أنت متأكد من حذف هذا اللون؟"
+            onConfirm={() => handleDeleteAttribute(record)}
+            okText="نعم"
+            cancelText="إلغاء"
+            okButtonProps={{ danger: true }}
+          >
+            <Button size="small" danger icon={<Trash2 size={13} />} />
+          </Popconfirm>
+        </Space>
+      )
+    }
+  ], [handleCopyCode, handleToggleStatus, handleOpenEdit, handleDeleteAttribute]);
+
+  const sizeTableColumns = useMemo(() => [
+    {
+      title: 'رمز المقاس',
+      dataIndex: 'name',
+      key: 'name',
+      render: (name) => (
+        <Tag
+          color="blue"
+          style={{
+            fontSize: 14,
+            fontWeight: 800,
+            padding: '4px 10px',
+            borderRadius: 6
+          }}
+        >
+          {name}
+        </Tag>
+      )
+    },
+    {
+      title: 'الكود المختصر (Normalized Code)',
+      dataIndex: 'code',
+      key: 'code',
+      render: (code, record) => (
+        <span style={{ fontFamily: 'monospace', fontWeight: 600, color: '#475569' }}>
+          {code || record.name}
+        </span>
+      )
+    },
+    {
+      title: 'نوع المقاس',
+      key: 'size_type',
+      render: (_, record) => {
+        const trimmed = record.name.trim();
+        if (NUMBER_SIZE_RE.test(trimmed)) return <Tag color="cyan">رقمي / أحذية</Tag>;
+        if (FREE_SIZE_RE.test(record.name)) return <Tag color="purple">مقاس موحد (Free)</Tag>;
+        return <Tag color="geekblue">ملابس قياسية (حروف)</Tag>;
+      }
+    },
+    {
+      title: 'الارتباط بالمنتجات والـ Variants',
+      dataIndex: 'usage_count',
+      key: 'usage_count',
+      sorter: (a, b) => (Number(a.usage_count) || 0) - (Number(b.usage_count) || 0),
+      render: (count) => (
+        <Tag color={Number(count) > 0 ? 'green' : 'default'} style={{ fontWeight: 700 }}>
+          {count || 0} صنف مرتبط
+        </Tag>
+      )
+    },
+    {
+      title: 'الترتيب',
+      dataIndex: 'display_order',
+      key: 'display_order',
+      width: 90,
+      sorter: (a, b) => (a.display_order || 0) - (b.display_order || 0)
+    },
+    {
+      title: 'الحالة',
+      dataIndex: 'status',
+      key: 'status',
+      width: 120,
+      render: (status, record) => (
+        <Switch
+          checkedChildren="نشط"
+          unCheckedChildren="معطل"
+          checked={status === 'active'}
+          onChange={(chk) => handleToggleStatus(record, chk)}
+        />
+      )
+    },
+    {
+      title: 'الإجراءات',
+      key: 'actions',
+      width: 140,
+      render: (_, record) => (
+        <Space size={6}>
+          <Button
+            size="small"
+            icon={<Edit3 size={13} />}
+            onClick={() => handleOpenEdit(record)}
+          >
+            تعديل
+          </Button>
+          <Popconfirm
+            title="حذف المقاس"
+            description="هل أنت متأكد من حذف هذا المقاس من النظام؟"
+            onConfirm={() => handleDeleteAttribute(record)}
+            okText="نعم"
+            cancelText="إلغاء"
+            okButtonProps={{ danger: true }}
+          >
+            <Button size="small" danger icon={<Trash2 size={13} />} />
+          </Popconfirm>
+        </Space>
+      )
+    }
+  ], [handleToggleStatus, handleOpenEdit, handleDeleteAttribute]);
+
+  const matrixTableColumns = useMemo(() => [
+    {
+      title: 'اسم المنتج الأساسي',
+      dataIndex: 'product_name',
+      key: 'product_name',
+      render: (text) => <strong style={{ color: '#0F172A' }}>{text || 'غير محدد'}</strong>
+    },
+    {
+      title: 'كود الـ Variant (SKU)',
+      dataIndex: 'variant_sku',
+      key: 'variant_sku',
+      render: (sku) => (
+        <Tag style={{ fontFamily: 'monospace', fontWeight: 700, direction: 'ltr' }}>
+          {sku}
+        </Tag>
+      )
+    },
+    {
+      title: 'اللون المعين',
+      dataIndex: 'color',
+      key: 'color',
+      render: (color) => {
+        const hexCode = color ? colorHexMap.get(color.toLowerCase()) : null;
+        return (
+          <Space size={6}>
+            {hexCode && (
+              <div
+                style={{
+                  width: 14,
+                  height: 14,
+                  borderRadius: '50%',
+                  backgroundColor: hexCode,
+                  border: '1px solid rgba(0,0,0,0.2)'
+                }}
+              />
+            )}
+            <span>{color || 'بدون لون'}</span>
+          </Space>
+        );
+      }
+    },
+    {
+      title: 'المقاس المعين',
+      dataIndex: 'size',
+      key: 'size',
+      render: (size) => (
+        <Tag color="blue" style={{ fontWeight: 700 }}>
+          {size || 'بدون مقاس'}
+        </Tag>
+      )
+    },
+    {
+      title: 'الباركود',
+      dataIndex: 'barcode',
+      key: 'barcode',
+      render: (b) => <span style={{ fontFamily: 'monospace' }}>{b || '-'}</span>
+    },
+    {
+      title: 'السعر النهائي',
+      dataIndex: 'selling_price',
+      key: 'selling_price',
+      render: (p) => <span style={{ fontWeight: 700, color: '#16a34a' }}>{Number(p || 0).toFixed(2)} ج.م</span>
+    }
+  ], [colorHexMap]);
 
   // Total metrics
   const activeColorsCount = useMemo(() => colors.filter((c) => c.status === 'active').length, [colors]);
@@ -553,7 +1000,7 @@ export default function ColorsAndSizes({ currentUser }) {
               <Space wrap size={10}>
                 <Button
                   icon={<RefreshCw size={15} style={{ marginLeft: 4 }} />}
-                  onClick={fetchAllAttributes}
+                  onClick={() => fetchAllAttributes(true)}
                   loading={loading}
                   style={{
                     backgroundColor: 'rgba(255, 255, 255, 0.08)',
@@ -736,154 +1183,17 @@ export default function ColorsAndSizes({ currentUser }) {
                   </Empty>
                 ) : colorsViewMode === 'grid' ? (
                   <Row gutter={[16, 16]}>
-                    {filteredColors.map((color) => {
-                      const hex = color.code || '#1E293B';
-                      const isDarkHex = (hexCode) => {
-                        if (!hexCode || !hexCode.startsWith('#')) return false;
-                        const c = hexCode.replace('#', '');
-                        const r = parseInt(c.substr(0, 2), 16);
-                        const g = parseInt(c.substr(2, 2), 16);
-                        const b = parseInt(c.substr(4, 2), 16);
-                        const brightness = (r * 299 + g * 587 + b * 114) / 1000;
-                        return brightness < 128;
-                      };
-                      const dark = isDarkHex(hex);
-
-                      return (
-                        <Col xs={24} sm={12} md={8} lg={6} xl={4.8} key={color.id}>
-                          <Card
-                            hoverable
-                            style={{
-                              borderRadius: 12,
-                              border: '1px solid #E2E8F0',
-                              overflow: 'hidden',
-                              transition: 'all 0.2s ease',
-                              opacity: color.status === 'inactive' ? 0.65 : 1
-                            }}
-                            styles={{ body: { padding: '14px' } }}
-                          >
-                            {/* Color Header Swatch */}
-                            <div
-                              style={{
-                                height: 75,
-                                borderRadius: 8,
-                                backgroundColor: hex,
-                                border: '1.5px solid rgba(0, 0, 0, 0.08)',
-                                display: 'flex',
-                                alignItems: 'flex-start',
-                                justifyContent: 'space-between',
-                                padding: '8px 10px',
-                                position: 'relative',
-                                marginBottom: 12,
-                                boxShadow: 'inset 0 1px 3px rgba(0, 0, 0, 0.1)'
-                              }}
-                            >
-                              <Tooltip title="نسخ الكود اللوني">
-                                <Tag
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleCopyCode(hex);
-                                  }}
-                                  style={{
-                                    backgroundColor: dark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(0, 0, 0, 0.1)',
-                                    color: dark ? '#FFFFFF' : '#0F172A',
-                                    border: 'none',
-                                    fontWeight: 700,
-                                    fontSize: 11,
-                                    cursor: 'pointer',
-                                    margin: 0,
-                                    direction: 'ltr'
-                                  }}
-                                >
-                                  {hex}
-                                </Tag>
-                              </Tooltip>
-
-                              <Tag
-                                color={color.status === 'active' ? 'success' : 'default'}
-                                style={{ margin: 0, fontSize: 10, fontWeight: 700 }}
-                              >
-                                {color.status === 'active' ? 'نشط' : 'معطل'}
-                              </Tag>
-                            </div>
-
-                            {/* Info */}
-                            <div style={{ marginBottom: 12 }}>
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                <Text strong style={{ fontSize: 15, color: '#0F172A' }}>
-                                  {color.name}
-                                </Text>
-                                <span style={{ fontSize: 11, color: '#94A3B8' }}>
-                                  #{color.display_order || 0}
-                                </span>
-                              </div>
-
-                              <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-                                <Package size={13} color="#64748B" />
-                                <span style={{ fontSize: 12, color: '#64748B' }}>
-                                  المستخدم في المخزون:{' '}
-                                  <strong style={{ color: Number(color.usage_count) > 0 ? '#16A34A' : '#94A3B8' }}>
-                                    {color.usage_count || 0} صنف
-                                  </strong>
-                                </span>
-                              </div>
-                            </div>
-
-                            {/* Card Actions */}
-                            <div
-                              style={{
-                                borderTop: '1px solid #F1F5F9',
-                                paddingTop: 10,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between'
-                              }}
-                            >
-                              <Tooltip title={color.status === 'active' ? 'تعطيل اللون' : 'تفعيل اللون'}>
-                                <Switch
-                                  size="small"
-                                  checked={color.status === 'active'}
-                                  onChange={(chk) => handleToggleStatus(color, chk)}
-                                />
-                              </Tooltip>
-
-                              <Space size={4}>
-                                <Button
-                                  type="text"
-                                  size="small"
-                                  icon={<Edit3 size={14} color="#0284c7" />}
-                                  onClick={() => handleOpenEdit(color)}
-                                  title="تعديل"
-                                />
-                                <Button
-                                  type="text"
-                                  size="small"
-                                  icon={<Copy size={14} color="#64748b" />}
-                                  onClick={() => handleCloneAttribute(color)}
-                                  title="تكرار"
-                                />
-                                <Popconfirm
-                                  title="حذف اللون"
-                                  description="هل أنت متأكد من حذف هذا اللون من النظام؟"
-                                  onConfirm={() => handleDeleteAttribute(color)}
-                                  okText="نعم، حذف"
-                                  cancelText="إلغاء"
-                                  okButtonProps={{ danger: true }}
-                                >
-                                  <Button
-                                    type="text"
-                                    danger
-                                    size="small"
-                                    icon={<Trash2 size={14} />}
-                                    title="حذف"
-                                  />
-                                </Popconfirm>
-                              </Space>
-                            </div>
-                          </Card>
-                        </Col>
-                      );
-                    })}
+                    {filteredColors.map((color) => (
+                      <ColorCard
+                        key={color.id}
+                        color={color}
+                        onCopyCode={handleCopyCode}
+                        onToggleStatus={handleToggleStatus}
+                        onEdit={handleOpenEdit}
+                        onClone={handleCloneAttribute}
+                        onDelete={handleDeleteAttribute}
+                      />
+                    ))}
                   </Row>
                 ) : (
                   /* Table Mode for Colors */
@@ -893,105 +1203,7 @@ export default function ColorsAndSizes({ currentUser }) {
                       rowKey="id"
                       pagination={{ pageSize: 20, showSizeChanger: true }}
                       size="middle"
-                      columns={[
-                        {
-                          title: 'معاينة اللون',
-                          dataIndex: 'code',
-                          key: 'swatch',
-                          width: 100,
-                          render: (code) => (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                              <div
-                                style={{
-                                  width: 28,
-                                  height: 28,
-                                  borderRadius: '50%',
-                                  backgroundColor: code || '#000',
-                                  border: '1.5px solid rgba(0, 0, 0, 0.15)',
-                                  boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)'
-                                }}
-                              />
-                            </div>
-                          )
-                        },
-                        {
-                          title: 'اسم اللون',
-                          dataIndex: 'name',
-                          key: 'name',
-                          render: (name) => <strong style={{ color: '#0F172A' }}>{name}</strong>
-                        },
-                        {
-                          title: 'الكود اللوني (Hex Code)',
-                          dataIndex: 'code',
-                          key: 'code',
-                          render: (code) => (
-                            <Tag
-                              onClick={() => handleCopyCode(code)}
-                              style={{ cursor: 'pointer', fontFamily: 'monospace', direction: 'ltr' }}
-                            >
-                              {code || 'غير محدد'}
-                            </Tag>
-                          )
-                        },
-                        {
-                          title: 'الارتباط بالمنتجات والـ Variants',
-                          dataIndex: 'usage_count',
-                          key: 'usage_count',
-                          sorter: (a, b) => (Number(a.usage_count) || 0) - (Number(b.usage_count) || 0),
-                          render: (count) => (
-                            <Tag color={Number(count) > 0 ? 'green' : 'default'} style={{ fontWeight: 700 }}>
-                              {count || 0} صنف مرتبط
-                            </Tag>
-                          )
-                        },
-                        {
-                          title: 'الترتيب',
-                          dataIndex: 'display_order',
-                          key: 'display_order',
-                          width: 90,
-                          sorter: (a, b) => (a.display_order || 0) - (b.display_order || 0)
-                        },
-                        {
-                          title: 'الحالة',
-                          dataIndex: 'status',
-                          key: 'status',
-                          width: 120,
-                          render: (status, record) => (
-                            <Switch
-                              checkedChildren="نشط"
-                              unCheckedChildren="معطل"
-                              checked={status === 'active'}
-                              onChange={(chk) => handleToggleStatus(record, chk)}
-                            />
-                          )
-                        },
-                        {
-                          title: 'الإجراءات',
-                          key: 'actions',
-                          width: 140,
-                          render: (_, record) => (
-                            <Space size={6}>
-                              <Button
-                                size="small"
-                                icon={<Edit3 size={13} />}
-                                onClick={() => handleOpenEdit(record)}
-                              >
-                                تعديل
-                              </Button>
-                              <Popconfirm
-                                title="حذف اللون"
-                                description="هل أنت متأكد من حذف هذا اللون؟"
-                                onConfirm={() => handleDeleteAttribute(record)}
-                                okText="نعم"
-                                cancelText="إلغاء"
-                                okButtonProps={{ danger: true }}
-                              >
-                                <Button size="small" danger icon={<Trash2 size={13} />} />
-                              </Popconfirm>
-                            </Space>
-                          )
-                        }
-                      ]}
+                      columns={colorTableColumns}
                     />
                   </Card>
                 )}
@@ -1079,105 +1291,7 @@ export default function ColorsAndSizes({ currentUser }) {
                       rowKey="id"
                       pagination={{ pageSize: 25, showSizeChanger: true }}
                       size="middle"
-                      columns={[
-                        {
-                          title: 'رمز المقاس',
-                          dataIndex: 'name',
-                          key: 'name',
-                          render: (name) => (
-                            <Tag
-                              color="blue"
-                              style={{
-                                fontSize: 14,
-                                fontWeight: 800,
-                                padding: '4px 10px',
-                                borderRadius: 6
-                              }}
-                            >
-                              {name}
-                            </Tag>
-                          )
-                        },
-                        {
-                          title: 'الكود المختصر (Normalized Code)',
-                          dataIndex: 'code',
-                          key: 'code',
-                          render: (code, record) => (
-                            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: '#475569' }}>
-                              {code || record.name}
-                            </span>
-                          )
-                        },
-                        {
-                          title: 'نوع المقاس',
-                          key: 'size_type',
-                          render: (_, record) => {
-                            const isNum = /^\d+(\.\d+)?$/.test(record.name.trim());
-                            const isFree = /free|one|موحد/i.test(record.name);
-                            if (isNum) return <Tag color="cyan">رقمي / أحذية</Tag>;
-                            if (isFree) return <Tag color="purple">مقاس موحد (Free)</Tag>;
-                            return <Tag color="geekblue">ملابس قياسية (حروف)</Tag>;
-                          }
-                        },
-                        {
-                          title: 'الارتباط بالمنتجات والـ Variants',
-                          dataIndex: 'usage_count',
-                          key: 'usage_count',
-                          sorter: (a, b) => (Number(a.usage_count) || 0) - (Number(b.usage_count) || 0),
-                          render: (count) => (
-                            <Tag color={Number(count) > 0 ? 'green' : 'default'} style={{ fontWeight: 700 }}>
-                              {count || 0} صنف مرتبط
-                            </Tag>
-                          )
-                        },
-                        {
-                          title: 'الترتيب',
-                          dataIndex: 'display_order',
-                          key: 'display_order',
-                          width: 90,
-                          sorter: (a, b) => (a.display_order || 0) - (b.display_order || 0)
-                        },
-                        {
-                          title: 'الحالة',
-                          dataIndex: 'status',
-                          key: 'status',
-                          width: 120,
-                          render: (status, record) => (
-                            <Switch
-                              checkedChildren="نشط"
-                              unCheckedChildren="معطل"
-                              checked={status === 'active'}
-                              onChange={(chk) => handleToggleStatus(record, chk)}
-                            />
-                          )
-                        },
-                        {
-                          title: 'الإجراءات',
-                          key: 'actions',
-                          width: 140,
-                          render: (_, record) => (
-                            <Space size={6}>
-                              <Button
-                                size="small"
-                                icon={<Edit3 size={13} />}
-                                onClick={() => handleOpenEdit(record)}
-                              >
-                                تعديل
-                              </Button>
-                              <Popconfirm
-                                title="حذف المقاس"
-                                description="هل أنت متأكد من حذف هذا المقاس من النظام؟"
-                                onConfirm={() => handleDeleteAttribute(record)}
-                                okText="نعم"
-                                cancelText="إلغاء"
-                                okButtonProps={{ danger: true }}
-                              >
-                                <Button size="small" danger icon={<Trash2 size={13} />} />
-                              </Popconfirm>
-                            </Space>
-                          )
-                        }
-                      ]}
+                      columns={sizeTableColumns}
                     />
                   </Card>
                 )}
@@ -1281,7 +1395,7 @@ export default function ColorsAndSizes({ currentUser }) {
                     <Col xs={24} md={12} style={{ textAlign: 'left' }}>
                       <Button
                         icon={<RefreshCw size={14} style={{ marginLeft: 4 }} />}
-                        onClick={fetchMatrixData}
+                        onClick={() => fetchMatrixData(true)}
                         loading={loadingMatrix}
                       >
                         إعادة فحص الـ Variants
@@ -1295,70 +1409,7 @@ export default function ColorsAndSizes({ currentUser }) {
                     loading={loadingMatrix}
                     pagination={{ pageSize: 15 }}
                     size="small"
-                    columns={[
-                      {
-                        title: 'اسم المنتج الأساسي',
-                        dataIndex: 'product_name',
-                        key: 'product_name',
-                        render: (text) => <strong style={{ color: '#0F172A' }}>{text || 'غير محدد'}</strong>
-                      },
-                      {
-                        title: 'كود الـ Variant (SKU)',
-                        dataIndex: 'variant_sku',
-                        key: 'variant_sku',
-                        render: (sku) => (
-                          <Tag style={{ fontFamily: 'monospace', fontWeight: 700, direction: 'ltr' }}>
-                            {sku}
-                          </Tag>
-                        )
-                      },
-                      {
-                        title: 'اللون المعين',
-                        dataIndex: 'color',
-                        key: 'color',
-                        render: (color) => {
-                          const matched = colors.find((c) => c.name.toLowerCase() === (color || '').toLowerCase());
-                          return (
-                            <Space size={6}>
-                              {matched?.code && (
-                                <div
-                                  style={{
-                                    width: 14,
-                                    height: 14,
-                                    borderRadius: '50%',
-                                    backgroundColor: matched.code,
-                                    border: '1px solid rgba(0,0,0,0.2)'
-                                  }}
-                                />
-                              )}
-                              <span>{color || 'بدون لون'}</span>
-                            </Space>
-                          );
-                        }
-                      },
-                      {
-                        title: 'المقاس المعين',
-                        dataIndex: 'size',
-                        key: 'size',
-                        render: (size) => (
-                          <Tag color="blue" style={{ fontWeight: 700 }}>
-                            {size || 'بدون مقاس'}
-                          </Tag>
-                        )
-                      },
-                      {
-                        title: 'الباركود',
-                        dataIndex: 'barcode',
-                        key: 'barcode',
-                        render: (b) => <span style={{ fontFamily: 'monospace' }}>{b || '-'}</span>
-                      },
-                      {
-                        title: 'السعر النهائي',
-                        dataIndex: 'selling_price',
-                        key: 'selling_price',
-                        render: (p) => <span style={{ fontWeight: 700, color: '#16a34a' }}>{Number(p || 0).toFixed(2)} ج.م</span>
-                      }
-                    ]}
+                    columns={matrixTableColumns}
                   />
                 </Card>
               </div>

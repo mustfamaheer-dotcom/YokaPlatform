@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Home as HomeIcon, Lightbulb, Folder, Sparkles } from 'lucide-react';
 import {
@@ -615,7 +615,7 @@ export default function Products({ currentUser, autoOpenCreate, onResetAction })
     }
   };
 
-  const columns = [
+  const columns = useMemo(() => [
     {
       title: 'صورة المنتج',
       key: 'photo',
@@ -871,7 +871,7 @@ export default function Products({ currentUser, autoOpenCreate, onResetAction })
         </Space>
       )
     }
-  ];
+  ], [currentUser, pagination.current, pagination.pageSize, debouncedSearch, selectedCategory]);
 
   return (
     <div>

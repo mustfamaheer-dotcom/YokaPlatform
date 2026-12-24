@@ -36,26 +36,110 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'supervisor', 
       dateCondition = `AND s.started_at >= CURRENT_DATE - INTERVAL '30 days'`;
     }
 
-    // 1. KPI Summary
-    const [kpiRow] = await query(
-      `SELECT COUNT(*) AS total_sessions,
-              COUNT(DISTINCT s.visitor_id) AS unique_visitors,
-              COALESCE(SUM(s.page_views_count), 0) AS total_pageviews,
-              COALESCE(AVG(s.duration_seconds), 0) AS avg_duration_seconds,
-              COUNT(CASE WHEN s.page_views_count <= 1 THEN 1 END) AS bounce_count,
-              COUNT(CASE WHEN s.has_cart_activity THEN 1 END) AS cart_sessions_count,
-              COUNT(CASE WHEN s.has_ordered THEN 1 END) AS ordered_sessions_count
-       FROM ecp_visitor_sessions s
-       WHERE 1=1 ${dateCondition}`,
-      dateParams
-    );
-
-    // Live Visitors right now (active within the last 15 minutes)
-    const [liveRow] = await query(
-      `SELECT COUNT(DISTINCT session_id) AS live_count
-       FROM ecp_visitor_sessions
-       WHERE last_activity_at >= NOW() - INTERVAL '15 minutes'`
-    );
+    // Run all 9 independent analytics queries in parallel
+    const [
+      [kpiRow],
+      [liveRow],
+      citiesRows,
+      [funnelEvents],
+      deviceRows,
+      osRows,
+      referrerRows,
+      topViewedRows,
+      recentSessions
+    ] = await Promise.all([
+      query(
+        `SELECT COUNT(*) AS total_sessions,
+                COUNT(DISTINCT s.visitor_id) AS unique_visitors,
+                COALESCE(SUM(s.page_views_count), 0) AS total_pageviews,
+                COALESCE(AVG(s.duration_seconds), 0) AS avg_duration_seconds,
+                COUNT(CASE WHEN s.page_views_count <= 1 THEN 1 END) AS bounce_count,
+                COUNT(CASE WHEN s.has_cart_activity THEN 1 END) AS cart_sessions_count,
+                COUNT(CASE WHEN s.has_ordered THEN 1 END) AS ordered_sessions_count
+         FROM ecp_visitor_sessions s
+         WHERE 1=1 ${dateCondition}`,
+        dateParams
+      ),
+      query(
+        `SELECT COUNT(DISTINCT session_id) AS live_count
+         FROM ecp_visitor_sessions
+         WHERE last_activity_at >= NOW() - INTERVAL '15 minutes'`
+      ),
+      query(
+        `SELECT COALESCE(s.city, 'غير محدد') AS city,
+                COALESCE(s.region, 'محافظة القاهرة') AS region,
+                COALESCE(s.country, 'مصر') AS country,
+                COUNT(*) AS count,
+                COUNT(DISTINCT s.visitor_id) AS unique_visitors,
+                COUNT(CASE WHEN s.has_cart_activity THEN 1 END) AS cart_count,
+                COUNT(CASE WHEN s.has_ordered THEN 1 END) AS orders_count
+         FROM ecp_visitor_sessions s
+         WHERE 1=1 ${dateCondition}
+         GROUP BY s.city, s.region, s.country
+         ORDER BY count DESC
+         LIMIT 25`,
+        dateParams
+      ),
+      query(
+        `SELECT COUNT(DISTINCT CASE WHEN e.event_type = 'product_view' THEN e.session_id END) AS viewed_product,
+                COUNT(DISTINCT CASE WHEN e.event_type = 'add_to_cart' THEN e.session_id END) AS added_to_cart,
+                COUNT(DISTINCT CASE WHEN e.event_type = 'begin_checkout' THEN e.session_id END) AS started_checkout,
+                COUNT(DISTINCT CASE WHEN e.event_type = 'purchase' THEN e.session_id END) AS completed_purchase
+         FROM ecp_visitor_events e
+         JOIN ecp_visitor_sessions s ON s.session_id = e.session_id
+         WHERE 1=1 ${dateCondition}`,
+        dateParams
+      ),
+      query(
+        `SELECT device_type, COUNT(*) AS count
+         FROM ecp_visitor_sessions s
+         WHERE 1=1 ${dateCondition}
+         GROUP BY device_type
+         ORDER BY count DESC`,
+        dateParams
+      ),
+      query(
+        `SELECT COALESCE(os, 'Unknown') AS os, COUNT(*) AS count
+         FROM ecp_visitor_sessions s
+         WHERE 1=1 ${dateCondition}
+         GROUP BY os
+         ORDER BY count DESC
+         LIMIT 6`,
+        dateParams
+      ),
+      query(
+        `SELECT COALESCE(referrer, 'Direct') AS source, COUNT(*) AS count
+         FROM ecp_visitor_sessions s
+         WHERE 1=1 ${dateCondition}
+         GROUP BY referrer
+         ORDER BY count DESC
+         LIMIT 8`,
+        dateParams
+      ),
+      query(
+        `SELECT p.id, p.product_name, p.slug, p.featured_image, p.selling_price, p.sale_price,
+                COUNT(e.id) AS views_count,
+                COUNT(DISTINCT e.session_id) AS unique_viewers
+         FROM ecp_visitor_events e
+         JOIN ecp_visitor_sessions s ON s.session_id = e.session_id
+         JOIN products p ON p.id = e.product_id
+         WHERE e.event_type = 'product_view' ${dateCondition}
+         GROUP BY p.id, p.product_name, p.slug, p.featured_image, p.selling_price, p.sale_price
+         ORDER BY views_count DESC
+         LIMIT 10`,
+        dateParams
+      ),
+      query(
+        `SELECT s.id, s.session_id, s.city, s.region, s.country,
+                s.device_type, s.browser, s.os, s.referrer,
+                s.landing_page, s.exit_page, s.page_views_count,
+                s.has_cart_activity, s.has_ordered, s.started_at,
+                s.last_activity_at, s.duration_seconds
+         FROM ecp_visitor_sessions s
+         ORDER BY s.last_activity_at DESC
+         LIMIT 30`
+      )
+    ]);
 
     const totalSessions = parseInt(kpiRow?.total_sessions || 0, 10);
     const bounceRate = totalSessions > 0
@@ -67,23 +151,6 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'supervisor', 
     const orderRate = totalSessions > 0
       ? Math.round((parseInt(kpiRow.ordered_sessions_count || 0, 10) / totalSessions) * 100)
       : 0;
-
-    // 2. City & Governorate Distribution
-    const citiesRows = await query(
-      `SELECT COALESCE(s.city, 'غير محدد') AS city,
-              COALESCE(s.region, 'محافظة القاهرة') AS region,
-              COALESCE(s.country, 'مصر') AS country,
-              COUNT(*) AS count,
-              COUNT(DISTINCT s.visitor_id) AS unique_visitors,
-              COUNT(CASE WHEN s.has_cart_activity THEN 1 END) AS cart_count,
-              COUNT(CASE WHEN s.has_ordered THEN 1 END) AS orders_count
-       FROM ecp_visitor_sessions s
-       WHERE 1=1 ${dateCondition}
-       GROUP BY s.city, s.region, s.country
-       ORDER BY count DESC
-       LIMIT 25`,
-      dateParams
-    );
 
     const cities = citiesRows.map((c) => {
       const cityTotal = parseInt(c.count, 10);
@@ -100,18 +167,6 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'supervisor', 
         conversion_rate: cityTotal > 0 ? parseFloat(((orders / cityTotal) * 100).toFixed(1)) : 0
       };
     });
-
-    // 3. Conversion Funnel Stages
-    const [funnelEvents] = await query(
-      `SELECT COUNT(DISTINCT CASE WHEN e.event_type = 'product_view' THEN e.session_id END) AS viewed_product,
-              COUNT(DISTINCT CASE WHEN e.event_type = 'add_to_cart' THEN e.session_id END) AS added_to_cart,
-              COUNT(DISTINCT CASE WHEN e.event_type = 'begin_checkout' THEN e.session_id END) AS started_checkout,
-              COUNT(DISTINCT CASE WHEN e.event_type = 'purchase' THEN e.session_id END) AS completed_purchase
-       FROM ecp_visitor_events e
-       JOIN ecp_visitor_sessions s ON s.session_id = e.session_id
-       WHERE 1=1 ${dateCondition}`,
-      dateParams
-    );
 
     const funnel = [
       {
@@ -150,63 +205,6 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'supervisor', 
         color: '#10b981'
       }
     ];
-
-    // 4. Device & Browser Distributions
-    const deviceRows = await query(
-      `SELECT device_type, COUNT(*) AS count
-       FROM ecp_visitor_sessions s
-       WHERE 1=1 ${dateCondition}
-       GROUP BY device_type
-       ORDER BY count DESC`,
-      dateParams
-    );
-
-    const osRows = await query(
-      `SELECT COALESCE(os, 'Unknown') AS os, COUNT(*) AS count
-       FROM ecp_visitor_sessions s
-       WHERE 1=1 ${dateCondition}
-       GROUP BY os
-       ORDER BY count DESC
-       LIMIT 6`,
-      dateParams
-    );
-
-    const referrerRows = await query(
-      `SELECT COALESCE(referrer, 'Direct') AS source, COUNT(*) AS count
-       FROM ecp_visitor_sessions s
-       WHERE 1=1 ${dateCondition}
-       GROUP BY referrer
-       ORDER BY count DESC
-       LIMIT 8`,
-      dateParams
-    );
-
-    // 5. Top Viewed Products
-    const topViewedRows = await query(
-      `SELECT p.id, p.product_name, p.slug, p.featured_image, p.selling_price, p.sale_price,
-              COUNT(e.id) AS views_count,
-              COUNT(DISTINCT e.session_id) AS unique_viewers
-       FROM ecp_visitor_events e
-       JOIN ecp_visitor_sessions s ON s.session_id = e.session_id
-       JOIN products p ON p.id = e.product_id
-       WHERE e.event_type = 'product_view' ${dateCondition}
-       GROUP BY p.id, p.product_name, p.slug, p.featured_image, p.selling_price, p.sale_price
-       ORDER BY views_count DESC
-       LIMIT 10`,
-      dateParams
-    );
-
-    // 6. Recent Real-Time Sessions Stream
-    const recentSessions = await query(
-      `SELECT s.id, s.session_id, s.city, s.region, s.country,
-              s.device_type, s.browser, s.os, s.referrer,
-              s.landing_page, s.exit_page, s.page_views_count,
-              s.has_cart_activity, s.has_ordered, s.started_at,
-              s.last_activity_at, s.duration_seconds
-       FROM ecp_visitor_sessions s
-       ORDER BY s.last_activity_at DESC
-       LIMIT 30`
-    );
 
     return res.json({
       success: true,

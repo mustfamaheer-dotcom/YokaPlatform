@@ -2,6 +2,32 @@ const router = require('express').Router();
 const { query, transaction } = require('../../shared/db');
 const { requireAuth, requireRole } = require('../../shared/authMiddleware');
 const { logActivity } = require('../../shared/activityLogger');
+const redis = require('../../shared/redis');
+
+const LOYALTY_SETTINGS_KEY = 'swm:cache:loyalty-settings';
+
+async function loadLoyaltySettings() {
+  return redis.getOrSet(LOYALTY_SETTINGS_KEY, 600, async () => {
+    const rows = await query(`SELECT key, value, label FROM store_settings WHERE key LIKE 'loyalty_%'`);
+    const config = {
+      loyalty_enabled: 'true',
+      loyalty_points_per_egp: '10',
+      loyalty_point_value: '0.50',
+      loyalty_min_redeem: '100',
+      loyalty_max_redeem_pct: '50'
+    };
+    for (const r of rows) {
+      config[r.key] = r.value;
+    }
+    return {
+      loyalty_enabled: config.loyalty_enabled === 'true',
+      loyalty_points_per_egp: parseFloat(config.loyalty_points_per_egp) || 10,
+      loyalty_point_value: parseFloat(config.loyalty_point_value) || 0.50,
+      loyalty_min_redeem: parseInt(config.loyalty_min_redeem, 10) || 100,
+      loyalty_max_redeem_pct: parseFloat(config.loyalty_max_redeem_pct) || 50
+    };
+  });
+}
 
 /**
  * Generate a sequential, professional customer code: CUS-00001
@@ -77,26 +103,26 @@ router.get('/stats', requireAuth, async (req, res) => {
       txParams.push(branchId);
     }
 
-    const [counts] = await query(`
-      SELECT 
-        COUNT(id) AS total_customers,
-        COALESCE(SUM(total_points), 0) AS total_points,
-        COALESCE(SUM(lifetime_points), 0) AS total_lifetime_points
-      FROM customers
-      ${custWhere}
-    `, custParams);
+    const [[counts], [txSummary], loyaltyConfig] = await Promise.all([
+      query(`
+        SELECT 
+          COUNT(id) AS total_customers,
+          COALESCE(SUM(total_points), 0) AS total_points,
+          COALESCE(SUM(lifetime_points), 0) AS total_lifetime_points
+        FROM customers
+        ${custWhere}
+      `, custParams),
+      query(`
+        SELECT
+          COALESCE(SUM(CASE WHEN type = 'redeem' THEN ABS(points) ELSE 0 END), 0) AS total_redeemed_points,
+          COALESCE(SUM(CASE WHEN type = 'redeem' THEN monetary_value ELSE 0 END), 0) AS total_redeemed_amount
+        FROM points_transactions
+        ${txWhere}
+      `, txParams),
+      loadLoyaltySettings()
+    ]);
 
-    const [txSummary] = await query(`
-      SELECT
-        COALESCE(SUM(CASE WHEN type = 'redeem' THEN ABS(points) ELSE 0 END), 0) AS total_redeemed_points,
-        COALESCE(SUM(CASE WHEN type = 'redeem' THEN monetary_value ELSE 0 END), 0) AS total_redeemed_amount
-      FROM points_transactions
-      ${txWhere}
-    `, txParams);
-
-    // Fetch point value from settings
-    const [settingRow] = await query(`SELECT value FROM store_settings WHERE key = 'loyalty_point_value'`);
-    const pointValue = parseFloat(settingRow?.value || 0.50);
+    const pointValue = loyaltyConfig.loyalty_point_value || 0.50;
 
     const totalPts = parseInt(counts?.total_points || 0, 10);
     const monetaryValue = Math.round(totalPts * pointValue * 100) / 100;
@@ -275,10 +301,16 @@ router.get('/customers', requireAuth, async (req, res) => {
     const whereClause = whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
 
     const countSql = `SELECT COUNT(*) AS total FROM customers c ${whereClause}`;
-    const [countRow] = await query(countSql, params);
-    const total = parseInt(countRow?.total || 0, 10);
 
     const dataSql = `
+      WITH page_customers AS (
+        SELECT c.id, c.customer_code, c.full_name, c.phone, c.branch_id,
+               c.total_points, c.lifetime_points, c.created_at
+        FROM customers c
+        ${whereClause}
+        ORDER BY c.id DESC
+        LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+      )
       SELECT 
         c.id, 
         c.customer_code, 
@@ -293,7 +325,7 @@ router.get('/customers', requireAuth, async (req, res) => {
         COALESCE(inv.total_orders, 0) AS total_orders,
         COALESCE(inv.total_spent, 0) AS total_spent,
         inv.last_order_date
-      FROM customers c
+      FROM page_customers c
       LEFT JOIN branches b ON b.id = c.branch_id
       LEFT JOIN (
         SELECT 
@@ -302,14 +334,17 @@ router.get('/customers', requireAuth, async (req, res) => {
           SUM(final_amount) AS total_spent,
           MAX(created_at) AS last_order_date
         FROM swm_sales_invoices
-        WHERE customer_id IS NOT NULL
+        WHERE customer_id IN (SELECT id FROM page_customers)
         GROUP BY customer_id
       ) inv ON inv.customer_id = c.id
-      ${whereClause}
       ORDER BY c.id DESC
-      LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `;
-    const rows = await query(dataSql, [...params, limit, offset]);
+
+    const [[countRow], rows] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, [...params, limit, offset])
+    ]);
+    const total = parseInt(countRow?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -340,38 +375,38 @@ router.get('/customers/:id', requireAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: 'معرف العميل غير صالح' });
     }
 
-    const [customer] = await query(`
-      SELECT c.*, b.branch_name, b.branch_code
-      FROM customers c
-      LEFT JOIN branches b ON b.id = c.branch_id
-      WHERE c.id = $1
-    `, [customerId]);
+    const [[customer], history, invoices] = await Promise.all([
+      query(`
+        SELECT c.*, b.branch_name, b.branch_code
+        FROM customers c
+        LEFT JOIN branches b ON b.id = c.branch_id
+        WHERE c.id = $1
+      `, [customerId]),
+      query(
+        `SELECT pt.*, b.branch_name, u.full_name AS created_by_name, si.invoice_number
+         FROM points_transactions pt
+         LEFT JOIN branches b ON b.id = pt.branch_id
+         LEFT JOIN users u ON u.id = pt.created_by
+         LEFT JOIN swm_sales_invoices si ON si.id = pt.invoice_id
+         WHERE pt.customer_id = $1
+         ORDER BY pt.id DESC
+         LIMIT 50`,
+        [customerId]
+      ),
+      query(
+        `SELECT si.id, si.invoice_number, si.branch_id, b.branch_name, si.final_amount, si.points_earned, si.points_redeemed, si.points_discount, si.created_at
+         FROM swm_sales_invoices si
+         LEFT JOIN branches b ON b.id = si.branch_id
+         WHERE si.customer_id = $1
+         ORDER BY si.id DESC
+         LIMIT 20`,
+        [customerId]
+      )
+    ]);
 
     if (!customer) {
       return res.status(404).json({ success: false, message: 'العميل غير موجود' });
     }
-
-    const history = await query(
-      `SELECT pt.*, b.branch_name, u.full_name AS created_by_name, si.invoice_number
-       FROM points_transactions pt
-       LEFT JOIN branches b ON b.id = pt.branch_id
-       LEFT JOIN users u ON u.id = pt.created_by
-       LEFT JOIN swm_sales_invoices si ON si.id = pt.invoice_id
-       WHERE pt.customer_id = $1
-       ORDER BY pt.id DESC
-       LIMIT 50`,
-      [customerId]
-    );
-
-    const invoices = await query(
-      `SELECT si.id, si.invoice_number, si.branch_id, b.branch_name, si.final_amount, si.points_earned, si.points_redeemed, si.points_discount, si.created_at
-       FROM swm_sales_invoices si
-       LEFT JOIN branches b ON b.id = si.branch_id
-       WHERE si.customer_id = $1
-       ORDER BY si.id DESC
-       LIMIT 20`,
-      [customerId]
-    );
 
     return res.json({
       success: true,
@@ -476,29 +511,8 @@ router.post('/adjust', requireAuth, requireRole(['super_admin', 'admin']), async
  */
 router.get('/settings', requireAuth, async (req, res) => {
   try {
-    const rows = await query(`SELECT key, value, label FROM store_settings WHERE key LIKE 'loyalty_%'`);
-    const config = {
-      loyalty_enabled: 'true',
-      loyalty_points_per_egp: '10',
-      loyalty_point_value: '0.50',
-      loyalty_min_redeem: '100',
-      loyalty_max_redeem_pct: '50'
-    };
-
-    for (const r of rows) {
-      config[r.key] = r.value;
-    }
-
-    return res.json({
-      success: true,
-      data: {
-        loyalty_enabled: config.loyalty_enabled === 'true',
-        loyalty_points_per_egp: parseFloat(config.loyalty_points_per_egp) || 10,
-        loyalty_point_value: parseFloat(config.loyalty_point_value) || 0.50,
-        loyalty_min_redeem: parseInt(config.loyalty_min_redeem, 10) || 100,
-        loyalty_max_redeem_pct: parseFloat(config.loyalty_max_redeem_pct) || 50
-      }
-    });
+    const data = await loadLoyaltySettings();
+    return res.json({ success: true, data });
   } catch (err) {
     console.error('Get loyalty settings error:', err);
     return res.status(500).json({ success: false, message: 'فشل جلب إعدادات الولاء' });
@@ -527,15 +541,20 @@ router.put('/settings', requireAuth, requireRole(['super_admin', 'admin']), asyn
       { key: 'loyalty_max_redeem_pct', value: String(Math.min(100, Math.max(1, parseFloat(loyalty_max_redeem_pct) || 50))), label: 'أقصى نسبة خصم بالنقاط من إجمالي الفاتورة (%)' }
     ];
 
-    for (const u of updates) {
-      await query(
-        `INSERT INTO store_settings (key, value, label, updated_at)
-         VALUES ($1, $2, $3, NOW())
-         ON CONFLICT (key) DO UPDATE
-         SET value = EXCLUDED.value, label = EXCLUDED.label, updated_at = NOW()`,
-        [u.key, u.value, u.label]
-      );
-    }
+    const valuesSql = updates
+      .map((_, idx) => `($${idx * 3 + 1}, $${idx * 3 + 2}, $${idx * 3 + 3}, NOW())`)
+      .join(', ');
+    const upsertParams = updates.flatMap(u => [u.key, u.value, u.label]);
+    await query(
+      `INSERT INTO store_settings (key, value, label, updated_at)
+       VALUES ${valuesSql}
+       ON CONFLICT (key) DO UPDATE
+       SET value = EXCLUDED.value, label = EXCLUDED.label, updated_at = NOW()`,
+      upsertParams
+    );
+
+    await redis.del(LOYALTY_SETTINGS_KEY, 'swm:cache:store-settings');
+    await redis.delByPrefix('ecp:cache:store-settings');
 
     logActivity({
       userId: req.user.id,

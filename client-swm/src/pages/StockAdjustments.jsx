@@ -108,23 +108,25 @@ export default function StockAdjustments({ currentUser, autoOpenCreate, onResetA
   };
 
   // Fetch Vouchers List
-  const fetchVouchers = async (page = 1) => {
+  const fetchVouchers = async (page = 1, pageSizeOverride = pagination.pageSize) => {
     setLoading(true);
     try {
+      const effectiveLimit = pageSizeOverride || 20;
       const params = {
         branch_id: filterBranch !== 'all' ? filterBranch : undefined,
         status: filterStatus !== 'all' ? filterStatus : undefined,
         search: searchKeyword.trim() || undefined,
         page,
-        limit: 5000
+        limit: effectiveLimit
       };
       const res = await api.get('/api/swm/stock-adjustments', { params });
       if (res.data.success) {
         setVouchers(res.data.data || []);
         setPagination(prev => ({
           ...prev,
-          current: res.data.pagination?.page || 1,
-          total: res.data.pagination?.total || 0
+          current: res.data.pagination?.page || page,
+          pageSize: effectiveLimit,
+          total: res.data.pagination?.total ?? (res.data.data?.length || 0)
         }));
       }
     } catch (err) {
@@ -772,7 +774,15 @@ export default function StockAdjustments({ currentUser, autoOpenCreate, onResetA
           columns={voucherColumns}
           rowKey="id"
           loading={loading}
-          pagination={false}
+          pagination={{
+            current: pagination.current,
+            pageSize: pagination.pageSize,
+            total: pagination.total,
+            showSizeChanger: true,
+            pageSizeOptions: ['20', '50', '100'],
+            showTotal: (total) => `الإجمالي: ${total} سند`,
+            onChange: (page, pageSize) => fetchVouchers(page, pageSize)
+          }}
           size="middle"
         />
       </Card>

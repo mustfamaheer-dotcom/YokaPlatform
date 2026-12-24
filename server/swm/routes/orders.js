@@ -2,6 +2,12 @@ const router = require('express').Router();
 const { query } = require('../../shared/db');
 const { requireAuth, requireRole } = require('../../shared/authMiddleware');
 const { logActivity } = require('../../shared/activityLogger');
+const redis = require('../../shared/redis');
+
+const SHIPPING_RATES_KEY = 'swm:cache:orders:shipping-rates';
+const SHIPPING_CARRIERS_KEY = 'swm:cache:orders:shipping-carriers';
+const PAYMENT_METHODS_KEY = 'swm:cache:orders:payment-methods';
+const STAFF_PREPARERS_KEY = 'swm:cache:orders:staff-preparers';
 
 /**
  * GET /api/swm/orders/pending-count
@@ -9,8 +15,11 @@ const { logActivity } = require('../../shared/activityLogger');
  */
 router.get('/pending-count', requireAuth, async (req, res) => {
   try {
-    const [row] = await query("SELECT COUNT(id) AS total FROM ecp_orders WHERE LOWER(order_status) IN ('processing', 'pending')");
-    return res.json({ success: true, data: parseInt(row?.total || 0, 10) });
+    const total = await redis.getOrSet('swm:cache:orders:pending-count', 15, async () => {
+      const [row] = await query("SELECT COUNT(id) AS total FROM ecp_orders WHERE LOWER(order_status) IN ('processing', 'pending')");
+      return parseInt(row?.total || 0, 10);
+    });
+    return res.json({ success: true, data: total });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -91,10 +100,12 @@ router.get('/', requireAuth, async (req, res) => {
  */
 router.get('/shipping-rates', requireAuth, async (req, res) => {
   try {
-    const rates = await query(`
-      SELECT * FROM ecp_shipping_rates
-      ORDER BY id ASC
-    `);
+    const rates = await redis.getOrSet(SHIPPING_RATES_KEY, 600, async () => {
+      return query(`
+        SELECT * FROM ecp_shipping_rates
+        ORDER BY id ASC
+      `);
+    });
     return res.json({ success: true, data: rates });
   } catch (err) {
     console.error('SWM fetch shipping rates error:', err);
@@ -121,6 +132,8 @@ router.post('/shipping-rates', requireAuth, async (req, res) => {
       [city_name.trim(), code.toUpperCase().trim(), parseFloat(shipping_fee), estimated_days]
     );
 
+    await redis.del(SHIPPING_RATES_KEY);
+    await redis.delByPrefix('ecp:cache:');
     return res.status(201).json({ success: true, data: created, message: 'تمت إضافة المدينة بنجاح' });
   } catch (err) {
     console.error('SWM add shipping rate error:', err);
@@ -159,6 +172,8 @@ router.put('/shipping-rates/:id', requireAuth, async (req, res) => {
       return res.status(404).json({ success: false, message: 'City not found' });
     }
 
+    await redis.del(SHIPPING_RATES_KEY);
+    await redis.delByPrefix('ecp:cache:');
     return res.json({ success: true, data: updated, message: 'تم تحديث سعر التوصيل بنجاح' });
   } catch (err) {
     console.error('SWM update shipping rate error:', err);
@@ -174,6 +189,8 @@ router.delete('/shipping-rates/:id', requireAuth, requireRole(['super_admin']), 
   try {
     const { id } = req.params;
     await query(`DELETE FROM ecp_shipping_rates WHERE id = $1`, [id]);
+    await redis.del(SHIPPING_RATES_KEY);
+    await redis.delByPrefix('ecp:cache:');
     return res.json({ success: true, message: 'تم حذف المدينة بنجاح' });
   } catch (err) {
     console.error('SWM delete shipping rate error:', err);
@@ -187,10 +204,12 @@ router.delete('/shipping-rates/:id', requireAuth, requireRole(['super_admin']), 
  */
 router.get('/shipping-carriers', requireAuth, async (req, res) => {
   try {
-    const carriers = await query(`
-      SELECT * FROM ecp_shipping_carriers
-      ORDER BY id ASC
-    `);
+    const carriers = await redis.getOrSet(SHIPPING_CARRIERS_KEY, 600, async () => {
+      return query(`
+        SELECT * FROM ecp_shipping_carriers
+        ORDER BY id ASC
+      `);
+    });
     return res.json({ success: true, data: carriers });
   } catch (err) {
     console.error('SWM fetch shipping carriers error:', err);
@@ -204,28 +223,30 @@ router.get('/shipping-carriers', requireAuth, async (req, res) => {
  */
 router.get('/staff-preparers', requireAuth, async (req, res) => {
   try {
-    const staff = await query(`
-      SELECT u.id, u.username, u.full_name, u.role, u.branch_id,
-             b.branch_name, b.branch_code, b.branch_type
-      FROM users u
-      JOIN branches b ON b.id = u.branch_id
-      WHERE u.status = 'active'
-        AND (b.branch_type = 'ecom_warehouse' OR b.branch_code = 'BR-ECOM')
-      ORDER BY COALESCE(u.full_name, u.username) ASC
-    `);
+    const formatted = await redis.getOrSet(STAFF_PREPARERS_KEY, 300, async () => {
+      const staff = await query(`
+        SELECT u.id, u.username, u.full_name, u.role, u.branch_id,
+               b.branch_name, b.branch_code, b.branch_type
+        FROM users u
+        JOIN branches b ON b.id = u.branch_id
+        WHERE u.status = 'active'
+          AND (b.branch_type = 'ecom_warehouse' OR b.branch_code = 'BR-ECOM')
+        ORDER BY COALESCE(u.full_name, u.username) ASC
+      `);
 
-    const roleLabels = {
-      super_admin: 'مدير عام',
-      admin: 'مدير إداري',
-      supervisor: 'مشرف',
-      salesperson: 'مسؤول تجهيز / بائع',
-      branch_account: 'حساب فرع'
-    };
+      const roleLabels = {
+        super_admin: 'مدير عام',
+        admin: 'مدير إداري',
+        supervisor: 'مشرف',
+        salesperson: 'مسؤول تجهيز / بائع',
+        branch_account: 'حساب فرع'
+      };
 
-    const formatted = staff.map(u => ({
-      ...u,
-      role_label: roleLabels[u.role] || u.role
-    }));
+      return staff.map(u => ({
+        ...u,
+        role_label: roleLabels[u.role] || u.role
+      }));
+    });
 
     return res.json({ success: true, data: formatted });
   } catch (err) {
@@ -252,6 +273,7 @@ router.post('/shipping-carriers', requireAuth, async (req, res) => {
       [carrier_name.trim(), contact_phone || null, tracking_url_template || null]
     );
 
+    await redis.del(SHIPPING_CARRIERS_KEY);
     return res.status(201).json({ success: true, data: created, message: 'تمت إضافة شركة الشحن بنجاح' });
   } catch (err) {
     console.error('SWM add shipping carrier error:', err);
@@ -290,6 +312,7 @@ router.put('/shipping-carriers/:id', requireAuth, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Carrier not found' });
     }
 
+    await redis.del(SHIPPING_CARRIERS_KEY);
     return res.json({ success: true, data: updated, message: 'تم تحديث بيانات شركة الشحن بنجاح' });
   } catch (err) {
     console.error('SWM update shipping carrier error:', err);
@@ -305,6 +328,7 @@ router.delete('/shipping-carriers/:id', requireAuth, requireRole(['super_admin']
   try {
     const { id } = req.params;
     await query(`DELETE FROM ecp_shipping_carriers WHERE id = $1`, [id]);
+    await redis.del(SHIPPING_CARRIERS_KEY);
     return res.json({ success: true, message: 'تم حذف شركة الشحن بنجاح' });
   } catch (err) {
     console.error('SWM delete shipping carrier error:', err);
@@ -322,10 +346,12 @@ router.delete('/shipping-carriers/:id', requireAuth, requireRole(['super_admin']
  */
 router.get('/payment-methods', requireAuth, async (req, res) => {
   try {
-    const methods = await query(`
-      SELECT * FROM ecp_payment_methods
-      ORDER BY display_order ASC, id ASC
-    `);
+    const methods = await redis.getOrSet(PAYMENT_METHODS_KEY, 600, async () => {
+      return query(`
+        SELECT * FROM ecp_payment_methods
+        ORDER BY display_order ASC, id ASC
+      `);
+    });
     return res.json({ success: true, data: methods });
   } catch (err) {
     console.error('SWM fetch payment methods error:', err);
@@ -388,6 +414,8 @@ router.post('/payment-methods', requireAuth, async (req, res) => {
       ]
     );
 
+    await redis.del(PAYMENT_METHODS_KEY);
+    await redis.delByPrefix('ecp:cache:');
     return res.status(201).json({
       success: true,
       data: created,
@@ -451,6 +479,8 @@ router.put('/payment-methods/:id', requireAuth, async (req, res) => {
       ]
     );
 
+    await redis.del(PAYMENT_METHODS_KEY);
+    await redis.delByPrefix('ecp:cache:');
     return res.json({
       success: true,
       data: updated,
@@ -475,6 +505,8 @@ router.delete('/payment-methods/:id', requireAuth, requireRole(['super_admin']),
     }
 
     await query(`DELETE FROM ecp_payment_methods WHERE id = $1`, [id]);
+    await redis.del(PAYMENT_METHODS_KEY);
+    await redis.delByPrefix('ecp:cache:');
     return res.json({ success: true, message: 'تم حذف طريقة الدفع بنجاح' });
   } catch (err) {
     console.error('SWM delete payment method error:', err);
@@ -531,6 +563,8 @@ router.put('/:id/ship', requireAuth, async (req, res) => {
         id
       ]
     );
+
+    await redis.del('swm:cache:orders:pending-count');
 
     logActivity({
       userId: req.user.id,
@@ -621,26 +655,51 @@ router.get('/:id', requireAuth, async (req, res, next) => {
     }
     const isNumeric = /^\d+$/.test(String(id).trim());
 
-    const [order] = await query(
-      `SELECT o.*, b.branch_name AS fulfilling_branch_name
-       FROM ecp_orders o
-       LEFT JOIN branches b ON b.id = o.fulfilling_branch_id
-       WHERE ${isNumeric ? 'o.id = $1' : 'o.order_number = $1'}`,
-      [isNumeric ? parseInt(id, 10) : String(id).trim()]
-    );
+    let order, items;
+    if (isNumeric) {
+      const numericId = parseInt(id, 10);
+      const [orderRows, itemRows] = await Promise.all([
+        query(
+          `SELECT o.*, b.branch_name AS fulfilling_branch_name
+           FROM ecp_orders o
+           LEFT JOIN branches b ON b.id = o.fulfilling_branch_id
+           WHERE o.id = $1`,
+          [numericId]
+        ),
+        query(
+          `SELECT oi.*, p.product_code, p.featured_image
+           FROM ecp_order_items oi
+           LEFT JOIN products p ON p.id = oi.product_id
+           WHERE oi.order_id = $1
+           ORDER BY oi.id ASC`,
+          [numericId]
+        )
+      ]);
+      order = orderRows[0];
+      items = itemRows;
+    } else {
+      [order] = await query(
+        `SELECT o.*, b.branch_name AS fulfilling_branch_name
+         FROM ecp_orders o
+         LEFT JOIN branches b ON b.id = o.fulfilling_branch_id
+         WHERE o.order_number = $1`,
+        [String(id).trim()]
+      );
+      if (order) {
+        items = await query(
+          `SELECT oi.*, p.product_code, p.featured_image
+           FROM ecp_order_items oi
+           LEFT JOIN products p ON p.id = oi.product_id
+           WHERE oi.order_id = $1
+           ORDER BY oi.id ASC`,
+          [order.id]
+        );
+      }
+    }
 
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found' });
     }
-
-    const items = await query(
-      `SELECT oi.*, p.product_code, p.featured_image
-       FROM ecp_order_items oi
-       LEFT JOIN products p ON p.id = oi.product_id
-       WHERE oi.order_id = $1
-       ORDER BY oi.id ASC`,
-      [order.id]
-    );
 
     return res.json({
       success: true,
@@ -678,6 +737,8 @@ router.put('/:id/status', requireAuth, async (req, res) => {
        WHERE id = $3`,
       [order_status || null, payment_status || null, id]
     );
+
+    await redis.del('swm:cache:orders:pending-count');
 
     logActivity({
       userId: req.user.id,

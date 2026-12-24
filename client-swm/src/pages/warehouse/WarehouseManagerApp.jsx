@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { useNavigate, useLocation, Navigate } from 'react-router-dom';
 import {
   Layout,
@@ -71,16 +71,21 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
   const navigate = useNavigate();
   const location = useLocation();
 
+  const isAdminBypass = ['admin', 'super_admin'].includes(currentUser?.role);
   const [permissions, setPermissions] = useState(currentUser?.wmPermissions || null);
-  const [loadingPerms, setLoadingPerms] = useState(!currentUser?.wmPermissions);
+  const [loadingPerms, setLoadingPerms] = useState(!isAdminBypass && !currentUser?.wmPermissions);
   const [tabExtra, setTabExtra] = useState(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const isTablet = Boolean(screens.md && !screens.lg);
 
-  // Sync latest permissions from API
+  // Sync latest permissions from API (bypassed for super_admin / admin to match backend requireWarehousePermission)
   useEffect(() => {
+    if (isAdminBypass) {
+      setLoadingPerms(false);
+      return;
+    }
     let isMounted = true;
     const fetchLatestPermissions = async () => {
       try {
@@ -107,7 +112,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
 
     fetchLatestPermissions();
     return () => { isMounted = false; };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, isAdminBypass]);
 
   const validTabs = useMemo(() => new Set([
     'home', 'groups_items', 'colors_sizes', 'stock_audit', 'purchases', 'suppliers',
@@ -136,7 +141,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
     return first;
   }, [pathParts, validTabs]);
 
-  const handleNavigate = (tab, extra = null) => {
+  const handleNavigate = useCallback((tab, extra = null) => {
     setTabExtra(extra);
     let target = tab;
     if (target === 'payroll' || target === 'cat_payroll') target = 'payroll_expenses';
@@ -149,18 +154,18 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
     } else {
       navigate(`/warehouse-manager/${target}`);
     }
-  };
+  }, [navigate]);
 
-  const handleNavigateToCategory = (catId) => {
+  const handleNavigateToCategory = useCallback((catId) => {
     const cat = categories.find((c) => c.id === catId);
     if (cat && cat.children.length > 0) {
       handleNavigate(cat.children[0].id);
     }
-  };
+  }, [categories, handleNavigate]);
 
   // Build the 5 authorized functional categories
   const categories = useMemo(() => {
-    const p = permissions || {};
+    const p = isAdminBypass ? {} : (permissions || {});
 
     const cat1Children = [
       p.perm_groups_items !== false && {
@@ -266,7 +271,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
         children: cat4Children
       }
     ].filter((cat) => cat.children.length > 0);
-  }, [permissions]);
+  }, [permissions, isAdminBypass]);
 
   // Find active item metadata for breadcrumbs
   const activeMeta = useMemo(() => {
@@ -279,9 +284,44 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
     return null;
   }, [activeTab, categories]);
 
+  // Memoize breadcrumb dropdown menu items so they aren't rebuilt on unrelated state changes
+  const breadcrumbMenu = useMemo(() => {
+    if (!activeMeta) return { items: [] };
+    return {
+      items: activeMeta.category.children.map((child) => ({
+        key: child.id,
+        label: (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
+            {child.icon}
+            <span
+              style={{
+                fontWeight: child.id === activeTab ? 700 : 500,
+                color: child.id === activeTab ? '#7e22ce' : '#0F172A'
+              }}
+            >
+              {child.title}
+            </span>
+            {child.id === activeTab && (
+              <Tag color="purple" style={{ fontSize: 10, margin: '0 4px' }}>
+                الحالي
+              </Tag>
+            )}
+          </div>
+        ),
+        onClick: () => {
+          if (child.isExternalRoute) {
+            navigate(child.isExternalRoute);
+          } else {
+            handleNavigate(child.id);
+          }
+        }
+      }))
+    };
+  }, [activeMeta, activeTab, navigate, handleNavigate]);
+
   // Permission guard check for active tab
   const isTabPermitted = useMemo(() => {
-    if (activeTab === 'home') return true;
+    if (activeTab === 'home' || isAdminBypass) return true;
     const p = permissions || {};
     switch (activeTab) {
       case 'groups_items':
@@ -296,7 +336,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
       case 'users': return p.perm_users !== false;
       default: return false;
     }
-  }, [activeTab, permissions]);
+  }, [activeTab, permissions, isAdminBypass]);
 
   if (loadingPerms) {
     return (
@@ -328,7 +368,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
           minHeight: `calc(${isMobile ? '56px' : isTablet ? '60px' : '64px'} + env(safe-area-inset-top, 0px))`,
           height: `calc(${isMobile ? '56px' : isTablet ? '60px' : '64px'} + env(safe-area-inset-top, 0px))`,
           boxSizing: 'border-box',
-          transition: 'all 0.2s ease'
+          transition: 'height 0.2s ease, padding 0.2s ease'
         }}
       >
         <div
@@ -691,36 +731,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
 
                   {/* 2. Interactive Category Dropdown & Direct Jump (Middle of tree now fully interactive) */}
                   <Dropdown
-                    menu={{
-                      items: activeMeta.category.children.map((child) => ({
-                        key: child.id,
-                        label: (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
-                            {child.icon}
-                            <span
-                              style={{
-                                fontWeight: child.id === activeTab ? 700 : 500,
-                                color: child.id === activeTab ? '#7e22ce' : '#0F172A'
-                              }}
-                            >
-                              {child.title}
-                            </span>
-                            {child.id === activeTab && (
-                              <Tag color="purple" style={{ fontSize: 10, margin: '0 4px' }}>
-                                الحالي
-                              </Tag>
-                            )}
-                          </div>
-                        ),
-                        onClick: () => {
-                          if (child.isExternalRoute) {
-                            navigate(child.isExternalRoute);
-                          } else {
-                            handleNavigate(child.id);
-                          }
-                        }
-                      }))
-                    }}
+                    menu={breadcrumbMenu}
                     trigger={['hover', 'click']}
                   >
                     <Button
@@ -868,7 +879,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
                         borderBottom: '1px solid #F1F5F9',
                         marginBottom: 16,
                         cursor: 'pointer',
-                        transition: 'all 0.2s ease'
+                        transition: 'opacity 0.2s ease'
                       }}
                     >
                       <Space align="center" size={10}>
@@ -949,7 +960,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
-                                transition: 'all 0.25s ease'
+                                transition: 'background-color 0.2s ease, border-color 0.2s ease'
                               }}
                             >
                               {child.icon}
@@ -958,19 +969,19 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
                               <Text
                                 strong
                                 className="nav-item-title"
-                                style={{ display: 'block', fontSize: 13.5, color: '#0F172A', transition: 'color 0.25s ease' }}
+                                style={{ display: 'block', fontSize: 13.5, color: '#0F172A', transition: 'color 0.2s ease' }}
                               >
                                 {child.title}
                               </Text>
                               <Text
                                 className="nav-item-sub"
-                                style={{ fontSize: 11.5, color: '#64748B', transition: 'color 0.25s ease' }}
+                                style={{ fontSize: 11.5, color: '#64748B', transition: 'color 0.2s ease' }}
                               >
                                 {child.subtitle}
                               </Text>
                             </div>
                           </div>
-                          <ChevronLeft size={16} className="nav-item-chevron" style={{ color: '#94A3B8', transition: 'all 0.25s ease' }} />
+                          <ChevronLeft size={16} className="nav-item-chevron" style={{ color: '#94A3B8', transition: 'color 0.2s ease, transform 0.2s ease' }} />
                         </div>
                       ))}
                     </Space>

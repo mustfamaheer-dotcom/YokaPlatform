@@ -9,6 +9,18 @@ const VISITOR_KEY = 'yoka_visitor_id';
 const SESSION_KEY = 'yoka_session_id';
 const SESSION_LAST_ACTIVE = 'yoka_session_last_active';
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+const FLUSH_DELAY_MS = 1200;
+const MAX_BATCH_SIZE = 10;
+
+// Module-level caches so tracking never hits localStorage/UA regex on hot click paths
+let cachedVisitorId = null;
+let cachedSessionId = null;
+let cachedLastActive = 0;
+let lastStorageWriteAt = 0;
+let cachedDeviceInfo = null;
+let eventQueue = [];
+let flushTimer = null;
+let listenersBound = false;
 
 function generateId(prefix = 'id') {
   return `${prefix}_${Math.random().toString(36).substring(2, 11)}_${Date.now()}`;
@@ -16,27 +28,50 @@ function generateId(prefix = 'id') {
 
 export function getVisitorId() {
   if (typeof window === 'undefined') return '';
-  let vid = localStorage.getItem(VISITOR_KEY);
-  if (!vid) {
-    vid = generateId('v');
-    localStorage.setItem(VISITOR_KEY, vid);
+  if (cachedVisitorId) return cachedVisitorId;
+  try {
+    let vid = localStorage.getItem(VISITOR_KEY);
+    if (!vid) {
+      vid = generateId('v');
+      localStorage.setItem(VISITOR_KEY, vid);
+    }
+    cachedVisitorId = vid;
+  } catch (e) {
+    cachedVisitorId = generateId('v');
   }
-  return vid;
+  return cachedVisitorId;
 }
 
 export function getSessionId() {
   if (typeof window === 'undefined') return '';
   const now = Date.now();
-  const lastActive = parseInt(localStorage.getItem(SESSION_LAST_ACTIVE) || '0', 10);
-  let sid = localStorage.getItem(SESSION_KEY);
+  if (!cachedSessionId) {
+    try {
+      cachedLastActive = parseInt(localStorage.getItem(SESSION_LAST_ACTIVE) || '0', 10);
+      cachedSessionId = localStorage.getItem(SESSION_KEY) || '';
+    } catch (e) {
+      cachedSessionId = '';
+    }
+  }
 
   // If session expired or missing, create fresh session
-  if (!sid || (lastActive && now - lastActive > SESSION_TIMEOUT_MS)) {
-    sid = generateId('s');
-    localStorage.setItem(SESSION_KEY, sid);
+  if (!cachedSessionId || (cachedLastActive && now - cachedLastActive > SESSION_TIMEOUT_MS)) {
+    cachedSessionId = generateId('s');
+    lastStorageWriteAt = 0;
+    try {
+      localStorage.setItem(SESSION_KEY, cachedSessionId);
+    } catch (e) {}
   }
-  localStorage.setItem(SESSION_LAST_ACTIVE, String(now));
-  return sid;
+
+  cachedLastActive = now;
+  // Throttle localStorage timestamp writes to at most once every 15s
+  if (now - lastStorageWriteAt > 15000) {
+    lastStorageWriteAt = now;
+    try {
+      localStorage.setItem(SESSION_LAST_ACTIVE, String(now));
+    } catch (e) {}
+  }
+  return cachedSessionId;
 }
 
 export function detectDevice() {
@@ -93,23 +128,36 @@ export function detectReferrer() {
   }
 }
 
+function getDeviceInfo() {
+  if (!cachedDeviceInfo) {
+    cachedDeviceInfo = {
+      device_type: detectDevice(),
+      browser: detectBrowser(),
+      os: detectOS(),
+      referrer: detectReferrer()
+    };
+  }
+  return cachedDeviceInfo;
+}
+
 const API_BASE = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1')
   ? ''
   : 'http://localhost:3001';
 
 /**
- * Send event payload safely without stalling the browser
+ * Send batched event payload safely without stalling the browser
  */
-function sendPayload(events) {
-  if (typeof window === 'undefined') return;
+function transmitEvents(events) {
+  if (typeof window === 'undefined' || !events.length) return;
 
+  const deviceInfo = getDeviceInfo();
   const payload = {
     visitor_id: getVisitorId(),
     session_id: getSessionId(),
-    device_type: detectDevice(),
-    browser: detectBrowser(),
-    os: detectOS(),
-    referrer: detectReferrer(),
+    device_type: deviceInfo.device_type,
+    browser: deviceInfo.browser,
+    os: deviceInfo.os,
+    referrer: deviceInfo.referrer,
     events
   };
 
@@ -138,11 +186,58 @@ function sendPayload(events) {
   });
 }
 
+function flushQueue() {
+  if (flushTimer) {
+    if (typeof window !== 'undefined' && 'cancelIdleCallback' in window && flushTimer.type === 'idle') {
+      window.cancelIdleCallback(flushTimer.id);
+    } else {
+      clearTimeout(flushTimer.id);
+    }
+    flushTimer = null;
+  }
+  if (eventQueue.length === 0) return;
+  const batch = eventQueue;
+  eventQueue = [];
+  transmitEvents(batch);
+}
+
+function bindFlushListeners() {
+  if (listenersBound || typeof window === 'undefined') return;
+  listenersBound = true;
+  window.addEventListener('pagehide', flushQueue, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushQueue();
+    }
+  }, { passive: true });
+}
+
+function enqueueEvents(events) {
+  if (typeof window === 'undefined' || !events.length) return;
+  bindFlushListeners();
+  eventQueue.push(...events);
+
+  if (eventQueue.length >= MAX_BATCH_SIZE) {
+    flushQueue();
+    return;
+  }
+
+  if (flushTimer) return;
+  if ('requestIdleCallback' in window) {
+    const id = window.requestIdleCallback(() => flushQueue(), { timeout: FLUSH_DELAY_MS });
+    flushTimer = { type: 'idle', id };
+  } else {
+    const id = setTimeout(flushQueue, FLUSH_DELAY_MS);
+    flushTimer = { type: 'timeout', id };
+  }
+}
+
 /**
- * Public Trackers
+ * Public Trackers (non-blocking, batched on idle)
  */
 export function trackPageView(pageUrl, pageTitle = '') {
-  sendPayload([
+  if (typeof window === 'undefined') return;
+  enqueueEvents([
     {
       event_type: 'pageview',
       page_url: pageUrl || window.location.pathname,
@@ -153,7 +248,8 @@ export function trackPageView(pageUrl, pageTitle = '') {
 }
 
 export function trackEvent(eventType, metadata = {}, productId = null) {
-  sendPayload([
+  if (typeof window === 'undefined') return;
+  enqueueEvents([
     {
       event_type: eventType,
       page_url: window.location.pathname,
@@ -196,4 +292,6 @@ export function trackPurchase(orderNumber, totalAmount) {
     order_number: orderNumber,
     total_amount: totalAmount
   });
+  // Flush purchase events promptly so conversions are never lost
+  flushQueue();
 }

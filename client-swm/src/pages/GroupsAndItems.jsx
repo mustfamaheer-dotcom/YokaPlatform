@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Home as HomeIcon, Sparkles, X, Folder, Lightbulb, DollarSign } from 'lucide-react';
 import {
@@ -107,9 +107,10 @@ function buildVariantSku(productCode, colorName, sizeName, colorIndex = 0, sizeI
 
 export default function GroupsAndItems({ currentUser: propUser, autoOpenCreate, onResetAction }) {
   const navigate = useNavigate();
-  const currentUser = propUser || (() => {
+  const currentUser = useMemo(() => {
+    if (propUser) return propUser;
     try { return JSON.parse(localStorage.getItem('user')); } catch (e) { return null; }
-  })();
+  }, [propUser]);
   const [activeTab, setActiveTab] = useState('groups'); // 'groups' | 'attributes' | 'items'
 
   // ==========================================

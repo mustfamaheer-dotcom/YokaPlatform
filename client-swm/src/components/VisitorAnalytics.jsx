@@ -94,9 +94,9 @@ export default function VisitorAnalytics() {
 
   useEffect(() => {
     fetchAnalytics();
-    // Auto-refresh every 45s for live tracking
+    // Auto-refresh every 45s for live tracking (skip when tab is hidden)
     const timer = setInterval(() => {
-      fetchAnalytics();
+      if (!document.hidden) fetchAnalytics();
     }, 45000);
     return () => clearInterval(timer);
   }, [dateRange, isAllTime, presetKey]);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, startTransition } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, startTransition } from 'react';
 import { Link } from 'react-router-dom';
 import { Row, Col, Button, Skeleton, Typography, Empty, Tag, Space } from 'antd';
 import {
@@ -39,63 +39,73 @@ const getCategoryIcon = (slug, name) => {
   return <ShopOutlined />;
 };
 
-export default function Home({ onAddToCart }) {
+const DEFAULT_STORE_SETTINGS = {
+  hero_title: 'أناقة وفخامة تليق بك مع يوكا ستور',
+  hero_offer_enabled: 'false',
+  hero_offer_text: 'احصل على خصم يصل إلى 50%',
+  hero_offer_link: '/catalog',
+  hero_button_text: 'تسوق الكتالوج الآن',
+  hero_button_link: '/catalog'
+};
+
+export default function Home({ onAddToCart, storeSettings: externalSettings }) {
   const [featuredProducts, setFeaturedProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [branches, setBranches] = useState([]);
   const [activeBranchIndex, setActiveBranchIndex] = useState(0);
-  const [touchStartX, setTouchStartX] = useState(null);
-  const [isMouseDown, setIsMouseDown] = useState(false);
-  const [mouseStartX, setMouseStartX] = useState(null);
+  const touchStartXRef = useRef(null);
+  const isMouseDownRef = useRef(false);
+  const mouseStartXRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('all');
-  const [storeSettings, setStoreSettings] = useState({
-    hero_title: 'أناقة وفخامة تليق بك مع يوكا ستور',
-    hero_offer_enabled: 'false',
-    hero_offer_text: 'احصل على خصم يصل إلى 50%',
-    hero_offer_link: '/catalog',
-    hero_button_text: 'تسوق الكتالوج الآن',
-    hero_button_link: '/catalog'
-  });
+  const [localSettings, setLocalSettings] = useState(DEFAULT_STORE_SETTINGS);
+
+  const storeSettings = useMemo(
+    () => (externalSettings ? { ...localSettings, ...externalSettings } : localSettings),
+    [localSettings, externalSettings]
+  );
 
   useEffect(() => {
+    let cancelled = false;
+    const fetchHomeData = async () => {
+      setLoading(true);
+      try {
+        const requests = [
+          api.get('/api/ecp/catalog', { params: { limit: 12, sort: 'newest' } }),
+          api.get('/api/ecp/catalog/categories'),
+          api.get('/api/ecp/catalog/branches').catch(() => null),
+          externalSettings ? Promise.resolve(null) : api.get('/api/ecp/catalog/store-settings').catch(() => null)
+        ];
+        const [prodRes, catRes, branchRes, settingsRes] = await Promise.all(requests);
+        if (cancelled) return;
+
+        if (prodRes?.data?.success) {
+          setFeaturedProducts((prodRes.data.data || []).filter((p) => (parseInt(p.total_stock, 10) || 0) > 0));
+        }
+        if (catRes?.data?.success) {
+          setCategories(catRes.data.data);
+        }
+        if (branchRes?.data?.success && Array.isArray(branchRes.data.data)) {
+          setBranches(branchRes.data.data);
+        }
+        if (settingsRes?.data?.success && settingsRes.data.data) {
+          setLocalSettings((prev) => ({ ...prev, ...settingsRes.data.data }));
+        }
+      } catch (err) {
+        console.error('Home data fetch error:', err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
     fetchHomeData();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const fetchHomeData = async () => {
-    setLoading(true);
-    try {
-      const [prodRes, catRes, settingsRes, branchRes] = await Promise.all([
-        api.get('/api/ecp/catalog', { params: { limit: 12, sort: 'newest' } }),
-        api.get('/api/ecp/catalog/categories'),
-        api.get('/api/ecp/catalog/store-settings').catch(() => null),
-        api.get('/api/ecp/catalog/branches').catch(() => null)
-      ]);
-
-      if (prodRes?.data?.success) {
-        setFeaturedProducts((prodRes.data.data || []).filter(p => (parseInt(p.total_stock, 10) || 0) > 0));
-      }
-      if (catRes?.data?.success) {
-        setCategories(catRes.data.data);
-      }
-      if (settingsRes?.data?.success && settingsRes.data.data) {
-        setStoreSettings(prev => ({ ...prev, ...settingsRes.data.data }));
-      }
-      if (branchRes?.data?.success && Array.isArray(branchRes.data.data)) {
-        setBranches(branchRes.data.data);
-      }
-    } catch (err) {
-      console.error('Home data fetch error:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Filter products based on selected category tab and ensure strictly in stock
+  // Filter products based on selected category tab (already filtered strictly in stock on fetch)
   const displayedProducts = useMemo(() => {
-    const inStock = featuredProducts.filter(p => (parseInt(p.total_stock, 10) || 0) > 0);
-    if (selectedCategoryFilter === 'all') return inStock;
-    return inStock.filter(p => String(p.category_id) === String(selectedCategoryFilter));
+    if (selectedCategoryFilter === 'all') return featuredProducts;
+    return featuredProducts.filter((p) => String(p.category_id) === String(selectedCategoryFilter));
   }, [featuredProducts, selectedCategoryFilter]);
 
   const homeSchema = useMemo(() => ({
@@ -130,24 +140,24 @@ export default function Home({ onAddToCart }) {
     ]
   }), [storeSettings]);
 
-  const handleNextBranch = () => {
+  const handleNextBranch = useCallback(() => {
     if (branches.length === 0) return;
     setActiveBranchIndex((prev) => (prev + 1) % branches.length);
-  };
+  }, [branches.length]);
 
-  const handlePrevBranch = () => {
+  const handlePrevBranch = useCallback(() => {
     if (branches.length === 0) return;
     setActiveBranchIndex((prev) => (prev - 1 + branches.length) % branches.length);
-  };
+  }, [branches.length]);
 
-  const handleTouchStart = (e) => {
-    setTouchStartX(e.targetTouches[0].clientX);
-  };
+  const handleTouchStart = useCallback((e) => {
+    touchStartXRef.current = e.targetTouches[0].clientX;
+  }, []);
 
-  const handleTouchEnd = (e) => {
-    if (touchStartX === null) return;
+  const handleTouchEnd = useCallback((e) => {
+    if (touchStartXRef.current === null) return;
     const touchEndX = e.changedTouches[0].clientX;
-    const deltaX = touchStartX - touchEndX;
+    const deltaX = touchStartXRef.current - touchEndX;
 
     // In RTL layout, swiping left (positive deltaX) advances to next branch
     if (deltaX > 40) {
@@ -155,25 +165,25 @@ export default function Home({ onAddToCart }) {
     } else if (deltaX < -40) {
       handlePrevBranch();
     }
-    setTouchStartX(null);
-  };
+    touchStartXRef.current = null;
+  }, [handleNextBranch, handlePrevBranch]);
 
-  const handleMouseDown = (e) => {
-    setIsMouseDown(true);
-    setMouseStartX(e.clientX);
-  };
+  const handleMouseDown = useCallback((e) => {
+    isMouseDownRef.current = true;
+    mouseStartXRef.current = e.clientX;
+  }, []);
 
-  const handleMouseUp = (e) => {
-    if (!isMouseDown || mouseStartX === null) return;
-    const deltaX = mouseStartX - e.clientX;
+  const handleMouseUp = useCallback((e) => {
+    if (!isMouseDownRef.current || mouseStartXRef.current === null) return;
+    const deltaX = mouseStartXRef.current - e.clientX;
     if (deltaX > 45) {
       handleNextBranch();
     } else if (deltaX < -45) {
       handlePrevBranch();
     }
-    setIsMouseDown(false);
-    setMouseStartX(null);
-  };
+    isMouseDownRef.current = false;
+    mouseStartXRef.current = null;
+  }, [handleNextBranch, handlePrevBranch]);
 
   return (
     <div className="fade-in">
@@ -608,7 +618,7 @@ export default function Home({ onAddToCart }) {
                     boxShadow: '0 8px 30px rgba(15, 23, 42, 0.06)',
                     overflow: 'hidden',
                     position: 'relative',
-                    transition: 'all 0.3s ease'
+                    transition: 'transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease'
                   }}
                 >
                   {/* Decorative Top Accent Gradient */}
@@ -884,7 +894,7 @@ export default function Home({ onAddToCart }) {
                             width: isActive ? 28 : 8,
                             borderRadius: 4,
                             backgroundColor: isActive ? '#C8A45C' : '#CBD5E1',
-                            transition: 'all 0.3s ease',
+                            transition: 'width 0.3s ease, background-color 0.3s ease',
                             padding: 0
                           }}
                         />

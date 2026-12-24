@@ -59,10 +59,10 @@
   --radius-lg:   16px;
   --radius-xl:   20px;
 
-  /* === Transitions === */
-  --transition-fast:   all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
-  --transition-base:   all 0.2s  cubic-bezier(0.4, 0, 0.2, 1);
-  --transition-slow:   all 0.3s  cubic-bezier(0.4, 0, 0.2, 1);
+  /* === Transitions (explicit properties — avoid expensive `transition: all`) === */
+  --transition-fast:   transform 0.15s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+  --transition-base:   transform 0.2s  cubic-bezier(0.4, 0, 0.2, 1), background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+  --transition-slow:   transform 0.3s  cubic-bezier(0.4, 0, 0.2, 1), background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease, box-shadow 0.3s ease, opacity 0.3s ease;
 
   /* === Sections Hub Navigation === */
   --color-inventory:        #1D4ED8;   /* أقسام المخزون — Royal Blue */
@@ -187,7 +187,7 @@ body {
   display: flex;
   align-items: center;
   gap: 14px;
-  transition: all 0.25s ease;
+  transition: transform 0.25s ease, background-color 0.25s ease, border-color 0.25s ease;
 }
 
 .auth-feature-pill:hover {
@@ -237,7 +237,7 @@ body {
   background: linear-gradient(180deg, rgba(200, 164, 92, 0.08) 0%, rgba(200, 164, 92, 0.02) 100%);
   border: 1px solid rgba(200, 164, 92, 0.22);
   box-shadow: 0 4px 18px rgba(200, 164, 92, 0.08);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s ease, box-shadow 0.3s ease;
 }
 
 .auth-logo-badge:hover {
@@ -279,7 +279,7 @@ body {
   cursor: pointer;
   background: transparent;
   color: #64748b;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s ease, box-shadow 0.2s ease;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
@@ -530,7 +530,7 @@ body {
   padding: 12px 14px;
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s ease, border-color 0.2s ease;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -778,7 +778,7 @@ body {
   font-weight: 700;
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
   border: 1px solid #e2e8f0;
   background: #f8fafc;
   color: #1e293b;
@@ -806,7 +806,7 @@ body {
   display: flex;
   align-items: center;
   gap: 16px;
-  transition: all 0.2s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .stat-metric-card:hover {
@@ -1003,7 +1003,7 @@ body {
   border-radius: 20px;
   padding: 26px;
   cursor: pointer;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s ease, border-color 0.25s ease;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1030,7 +1030,6 @@ body {
 
 /* ─── Modern Card Navigation Hub & Eye-Comfort Palette ───────────────── */
 .nav-hub-card {
-  will-change: transform, box-shadow, border-color;
   transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1),
               box-shadow 0.22s cubic-bezier(0.4, 0, 0.2, 1),
               border-color 0.22s cubic-bezier(0.4, 0, 0.2, 1);
@@ -1568,7 +1567,7 @@ body {
   border: 1.5px solid #e2e8f0;
   background: #ffffff;
   cursor: pointer;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s ease, border-color 0.25s ease;
   text-decoration: none;
   user-select: none;
   outline: none;
@@ -2772,7 +2771,7 @@ button:has(svg.lucide-printer),
   color: #DFCA95 !important;
   border: 1.5px solid #C8A45C !important;
   font-weight: 700 !important;
-  transition: all 0.25s ease !important;
+  transition: transform 0.25s ease, background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease !important;
 }
 
 button:has(.anticon-printer):hover,
@@ -2844,7 +2843,7 @@ button:has(svg.lucide-printer) svg,
 
 /* Live Branch Monitoring Card Styles & Hover Effects */
 .live-branch-card {
-  transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.28s ease, border-color 0.28s ease !important;
   border-radius: 16px !important;
   overflow: hidden !important;
   position: relative !important;
@@ -2875,7 +2874,7 @@ button:has(svg.lucide-printer) svg,
   border: 1px solid #E2E8F0;
   box-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.02);
   border-radius: 20px;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .card-luxury.card-hover:hover {
   border-color: rgba(200, 164, 92, 0.5) !important;
@@ -2898,7 +2897,7 @@ button:has(svg.lucide-printer) svg,
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
   border: 1px solid #E2E8F0;
   background: #FFFFFF;
   color: #475569;

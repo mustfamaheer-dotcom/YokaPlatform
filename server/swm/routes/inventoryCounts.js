@@ -38,8 +38,15 @@ router.post('/submit', requireAuth, requireRole(['super_admin', 'admin', 'invent
       });
     }
 
-    // Validate branch exists
-    const [branchRow] = await query('SELECT id, branch_name FROM branches WHERE id = $1', [effectiveBranchId]);
+    // Validate branch, fetch product details, and get adjustment count in parallel
+    const productIds = [...new Set(items.map(i => i.product_id).filter(Boolean))];
+    const [[branchRow], prodRows, [{ count }]] = await Promise.all([
+      query('SELECT id, branch_name FROM branches WHERE id = $1', [effectiveBranchId]),
+      productIds.length > 0
+        ? query(`SELECT id, product_name, product_code, cost_price FROM products WHERE id = ANY($1)`, [productIds])
+        : Promise.resolve([]),
+      query(`SELECT COUNT(id) AS count FROM stock_adjustments`)
+    ]);
     if (!branchRow) {
       return res.status(404).json({
         success: false,
@@ -50,22 +57,13 @@ router.post('/submit', requireAuth, requireRole(['super_admin', 'admin', 'invent
     const sessionCode = count_session || `REC-B${effectiveBranchId}-${Date.now().toString().slice(-6)}`;
     const dateVal = count_date || new Date().toISOString().slice(0, 10);
 
-    // Fetch product details for accurate pricing and naming
-    const productIds = [...new Set(items.map(i => i.product_id).filter(Boolean))];
-    let productDetailsMap = {};
-    if (productIds.length > 0) {
-      const prodRows = await query(
-        `SELECT id, product_name, product_code, cost_price FROM products WHERE id = ANY($1)`,
-        [productIds]
-      );
-      prodRows.forEach(p => {
-        productDetailsMap[p.id] = p;
-      });
-    }
+    const productDetailsMap = {};
+    prodRows.forEach(p => {
+      productDetailsMap[p.id] = p;
+    });
 
     // Generate Adjustment Voucher Number: ADJ-YYMM-XXXXX
     const yymm = new Date().toISOString().slice(2, 7).replace('-', '');
-    const [{ count }] = await query(`SELECT COUNT(id) AS count FROM stock_adjustments`);
     const voucherNumber = `ADJ-${yymm}-${String(parseInt(count || 0, 10) + 1).padStart(5, '0')}`;
 
     // Execute atomic transaction for inventory_counts, stock_adjustments, inventory_balances, and movements
@@ -311,19 +309,20 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    const [countRes] = await query(`SELECT COUNT(ic.id) AS total FROM inventory_counts ic ${whereSql}`, params);
+    const [[countRes], rows] = await Promise.all([
+      query(`SELECT COUNT(ic.id) AS total FROM inventory_counts ic ${whereSql}`, params),
+      query(`
+        SELECT ic.*, b.branch_name, p.product_name, p.product_code, u.full_name AS counter_name
+        FROM inventory_counts ic
+        LEFT JOIN branches b ON b.id = ic.branch_id
+        LEFT JOIN products p ON p.id = ic.product_id
+        LEFT JOIN users u ON u.id = ic.counted_by
+        ${whereSql}
+        ORDER BY ic.created_at DESC
+        LIMIT ${limitNum} OFFSET ${offset}
+      `, params)
+    ]);
     const total = parseInt(countRes?.total || 0, 10);
-
-    const rows = await query(`
-      SELECT ic.*, b.branch_name, p.product_name, p.product_code, u.full_name AS counter_name
-      FROM inventory_counts ic
-      LEFT JOIN branches b ON b.id = ic.branch_id
-      LEFT JOIN products p ON p.id = ic.product_id
-      LEFT JOIN users u ON u.id = ic.counted_by
-      ${whereSql}
-      ORDER BY ic.created_at DESC
-      LIMIT ${limitNum} OFFSET ${offset}
-    `, params);
 
     return res.json({
       success: true,

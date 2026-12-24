@@ -48,6 +48,7 @@ import {
 import dayjs from 'dayjs';
 import api from '../api';
 import DispatchNoteA4 from '../components/DispatchNoteA4';
+import BarcodePrintModal from '../components/BarcodePrintModal';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -114,6 +115,59 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
   const [reviewModalVisible, setReviewModalVisible] = useState(false);
   const [reviewedTransfer, setReviewedTransfer] = useState(null);
   const [reviewLoading, setReviewLoading] = useState(false);
+
+  // Barcode Print Modal State
+  const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
+  const [barcodeModalItems, setBarcodeModalItems] = useState([]);
+  const [barcodeLoadingId, setBarcodeLoadingId] = useState(null);
+
+  // Open Barcode Print Modal for Dispatched Transfer Items (exact dispatched quantities)
+  const handleOpenBarcodePrint = async (transferOrId) => {
+    try {
+      let transferData = null;
+      if (transferOrId && typeof transferOrId === 'object' && Array.isArray(transferOrId.items)) {
+        transferData = transferOrId;
+      } else {
+        const id = typeof transferOrId === 'object' ? transferOrId?.id : transferOrId;
+        if (!id) return;
+        setBarcodeLoadingId(id);
+        const res = await api.get(`/api/swm/transfers/${id}`);
+        if (res.data?.success) {
+          transferData = res.data.data;
+        }
+      }
+
+      const items = transferData?.items || [];
+      const printItems = items
+        .filter((it) => (parseInt(it.quantity, 10) || 0) > 0)
+        .map((it) => ({
+          id: it.id,
+          product_id: it.product_id,
+          variant_id: it.variant_id || null,
+          product_name: it.product_name,
+          product_code: it.product_code || it.master_product_code || '',
+          sku: it.variant_sku || it.product_code || it.master_product_code || '',
+          barcode: it.variant_barcode || it.barcode || '',
+          product_barcode: it.product_barcode || '',
+          variant_barcode: it.variant_barcode || '',
+          color: it.color || '',
+          size: it.size || '',
+          selling_price: parseFloat(it.selling_price) || 0,
+          quantity: parseInt(it.quantity, 10) || 1
+        }));
+
+      if (printItems.length === 0) {
+        return message.warning('لا توجد أصناف أو كميات صالحة لطباعة الباركود في إذن الصرف');
+      }
+
+      setBarcodeModalItems(printItems);
+      setBarcodeModalOpen(true);
+    } catch (err) {
+      message.error(err.response?.data?.message || 'فشل في جلب أصناف إذن الصرف لطباعة الباركود');
+    } finally {
+      setBarcodeLoadingId(null);
+    }
+  };
 
   // Open Transfer Review Modal
   const handleOpenReviewModal = async (transferId) => {
@@ -236,7 +290,6 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
   useEffect(() => {
     fetchBranches();
     fetchMetrics();
-    fetchTransfers();
   }, []);
 
   // Deep Link Auto-Open from Push Notifications
@@ -1130,8 +1183,8 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
     return Array.from(new Set(availableStock.map((s) => s.category_name).filter(Boolean)));
   }, [availableStock]);
 
-  // Transfers List Table Columns
-  const columns = [
+  // Transfers List Table Columns (memoized to prevent re-reconciling table rows on modal form edits)
+  const columns = useMemo(() => [
     {
       title: 'رقم إذن الصرف',
       dataIndex: 'transfer_number',
@@ -1215,7 +1268,7 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
     {
       title: 'إجراءات',
       key: 'actions',
-      width: 170,
+      width: 265,
       render: (_, row) => (
         <Space size="small">
           <Tooltip title="معاينة ومراجعة محتويات الإذن والأصناف">
@@ -1226,6 +1279,17 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
               style={{ borderColor: '#6366f1', color: '#6366f1', minHeight: 36, borderRadius: 6 }}
             >
               معاينة
+            </Button>
+          </Tooltip>
+          <Tooltip title="طباعة ملصقات الباركود بعدد القطع المنصرفة">
+            <Button
+              size="middle"
+              icon={<BarcodeOutlined />}
+              loading={barcodeLoadingId === row.id}
+              onClick={() => handleOpenBarcodePrint(row.id)}
+              style={{ borderColor: '#0f766e', color: '#0f766e', minHeight: 36, borderRadius: 6, fontWeight: 600 }}
+            >
+              باركود
             </Button>
           </Tooltip>
           <Tooltip title="طباعة إذن الصرف الرسمي A4">
@@ -1243,7 +1307,7 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
         </Space>
       )
     }
-  ];
+  ], [barcodeLoadingId]);
 
   return (
     <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -1252,7 +1316,7 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
         <button
           type="button"
           className="swm-back-home-btn"
-          onClick={() => navigate('/dashboard/home')}
+          onClick={() => navigate(currentUser?.role === 'warehouse_manager' ? '/warehouse-manager' : '/dashboard/home')}
           aria-label="العودة إلى الصفحة الرئيسية"
         >
           <HomeIcon size={15} />
@@ -2040,6 +2104,15 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
               <Button onClick={() => setReviewModalVisible(false)}>إغلاق</Button>
               {reviewedTransfer && (
                 <Button
+                  icon={<BarcodeOutlined />}
+                  onClick={() => handleOpenBarcodePrint(reviewedTransfer)}
+                  style={{ borderColor: '#0f766e', color: '#0f766e', fontWeight: 700 }}
+                >
+                  طباعة الباركود ({reviewedTransfer.total_units || 0} ملصق)
+                </Button>
+              )}
+              {reviewedTransfer && (
+                <Button
                   type="primary"
                   icon={<PrinterOutlined />}
                   onClick={() => {
@@ -2181,14 +2254,26 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
         open={printModalVisible}
         onCancel={() => setPrintModalVisible(false)}
         footer={null}
-        width={850}
+        width={900}
         destroyOnHidden
       >
         <DispatchNoteA4
           transfer={selectedTransfer}
           onClose={() => setPrintModalVisible(false)}
+          onPrintBarcodes={() => handleOpenBarcodePrint(selectedTransfer)}
         />
       </Modal>
+
+      {/* ========================================================================= */}
+      {/* BARCODE LABELS PRINT MODAL (Dispatched Quantities) */}
+      {/* ========================================================================= */}
+      <BarcodePrintModal
+        open={barcodeModalOpen}
+        onClose={() => setBarcodeModalOpen(false)}
+        itemsData={barcodeModalItems}
+        title="طباعة ملصقات الباركود للقطع المنصرفة (Barcode Labels)"
+        hintText="يتم تعيين عدد الملصقات تلقائياً بناءً على عدد القطع المنصرفة في إذن الصرف."
+      />
     </div>
   );
 }

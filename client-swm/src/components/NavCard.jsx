@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { ArrowLeft, ChevronLeft } from 'lucide-react';
 
 /**
@@ -10,7 +10,7 @@ import { ArrowLeft, ChevronLeft } from 'lucide-react';
  * - Border: #E2E8F0 (hover: #0F766E)
  * - RTL Native Support
  */
-export default function NavCard({
+const NavCard = memo(function NavCard({
   title,
   subtitle,
   icon,
@@ -45,7 +45,7 @@ export default function NavCard({
         position: 'relative',
         overflow: 'hidden',
         boxShadow: '0 2px 8px -2px rgba(15, 23, 42, 0.05)',
-        transition: 'all 0.22s cubic-bezier(0.4, 0, 0.2, 1)',
+        transition: 'transform 0.22s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.22s ease, box-shadow 0.22s ease',
         outline: 'none',
         minHeight: isSubCard ? 170 : 210,
         direction: 'rtl',
@@ -101,7 +101,7 @@ export default function NavCard({
             justifyContent: 'center',
             color: '#0F766E', // Petrol emerald
             flexShrink: 0,
-            transition: 'all 0.2s ease'
+            transition: 'background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease'
           }}
         >
           {React.isValidElement(icon) ? (
@@ -208,4 +208,6 @@ export default function NavCard({
       </div>
     </div>
   );
-}
+});
+
+export default NavCard;

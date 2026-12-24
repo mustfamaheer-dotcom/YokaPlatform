@@ -3,7 +3,7 @@ import { NavLink } from 'react-router-dom';
 import { Badge } from 'antd';
 import { Home, LayoutGrid, Search, ShoppingBag, MessageCircle } from 'lucide-react';
 
-export default function MobileBottomNav({ cartCount, onOpenCart, cartBounce }) {
+function MobileBottomNav({ cartCount, onOpenCart, cartBounce }) {
   return (
     <nav className="mobile-bottom-nav mobile-only" aria-label="شريط التنقل السفلي">
       {/* 1. Home */}
@@ -52,3 +52,5 @@ export default function MobileBottomNav({ cartCount, onOpenCart, cartBounce }) {
     </nav>
   );
 }
+
+export default React.memo(MobileBottomNav);

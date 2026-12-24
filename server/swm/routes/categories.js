@@ -14,20 +14,17 @@ router.use(requireWarehousePermission('groups_items'));
  */
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const cached = await redis.get(CATEGORIES_CACHE_KEY);
-    if (cached) {
-      return res.json({ success: true, data: JSON.parse(cached) });
-    }
-    const categories = await query(
-      `SELECT c.*, p.category_name AS parent_name,
-              COUNT(pr.id)::int AS products_count
-       FROM product_categories c
-       LEFT JOIN product_categories p ON p.id = c.parent_id
-       LEFT JOIN products pr ON pr.category_id = c.id
-       GROUP BY c.id, p.category_name
-       ORDER BY c.display_order ASC, c.id ASC`
-    );
-    await redis.setex(CATEGORIES_CACHE_KEY, 300, JSON.stringify(categories));
+    const categories = await redis.getOrSet(CATEGORIES_CACHE_KEY, 300, async () => {
+      return query(
+        `SELECT c.*, p.category_name AS parent_name,
+                COUNT(pr.id)::int AS products_count
+         FROM product_categories c
+         LEFT JOIN product_categories p ON p.id = c.parent_id
+         LEFT JOIN products pr ON pr.category_id = c.id
+         GROUP BY c.id, p.category_name
+         ORDER BY c.display_order ASC, c.id ASC`
+      );
+    });
     return res.json({ success: true, data: categories });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Button,
@@ -8,7 +8,8 @@ import {
   App,
   Spin,
   Row,
-  Col
+  Col,
+  Grid
 } from 'antd';
 import {
   BarChart3,
@@ -31,37 +32,30 @@ import {
 } from 'lucide-react';
 import api from '../../api';
 import yokaLogo from '../../assets/yokaStoreTransparent.png';
-import ExitBackupModal from '../../components/ExitBackupModal';
+const ExitBackupModal = lazy(() => import('../../components/ExitBackupModal'));
 
 const { Title, Text, Paragraph } = Typography;
 
 export default function SupervisorDashboard({ currentUser, onSwitchToPos, onLogout }) {
   const navigate = useNavigate();
   const { message } = App.useApp();
-  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1200);
-
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isMobile = windowWidth < 768;
-  const isTablet = windowWidth >= 768 && windowWidth < 1024;
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
+  const isTablet = Boolean(screens.md && !screens.lg);
 
   const branchId = currentUser?.branch_id || currentUser?.branchId || 1;
   const branchName = currentUser?.branch_name || currentUser?.branchName || 'الفرع الرئيسي';
 
   // Fast Navigation Handlers
-  const handleReturnToPos = () => {
+  const handleReturnToPos = useCallback(() => {
     if (onSwitchToPos) {
       onSwitchToPos();
     } else {
       navigate('/pos');
     }
-  };
+  }, [onSwitchToPos, navigate]);
 
-  const handleLockToCashier = async () => {
+  const handleLockToCashier = useCallback(async () => {
     try {
       const res = await api.post('/api/auth/switch-to-cashier');
       if (res.data.success) {
@@ -75,7 +69,7 @@ export default function SupervisorDashboard({ currentUser, onSwitchToPos, onLogo
     } catch (err) {
       message.error(err.response?.data?.message || 'فشل في قفل وضع المشرف');
     }
-  };
+  }, [message, navigate]);
 
   // Quick Stats for Cards
   const [safeBalance, setSafeBalance] = useState(0);
@@ -85,6 +79,7 @@ export default function SupervisorDashboard({ currentUser, onSwitchToPos, onLogo
   const [exitBackupModalOpen, setExitBackupModalOpen] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchQuickStats = async () => {
       try {
         const [safeRes, auditRes, shiftRes, alertRes] = await Promise.allSettled([
@@ -93,6 +88,7 @@ export default function SupervisorDashboard({ currentUser, onSwitchToPos, onLogo
           api.get('/api/swm/pos/shift/current'),
           api.get('/api/swm/products/stock-alerts', { params: { branch_id: branchId } })
         ]);
+        if (cancelled) return;
 
         if (safeRes.status === 'fulfilled' && safeRes.value.data.success) {
           setSafeBalance(parseFloat(safeRes.value.data.data?.safe?.cash_balance || 0));
@@ -114,10 +110,13 @@ export default function SupervisorDashboard({ currentUser, onSwitchToPos, onLogo
     if (branchId) {
       fetchQuickStats();
     }
+    return () => {
+      cancelled = true;
+    };
   }, [branchId]);
 
   // Primary Navigation Cards Configuration
-  const navigationCards = [
+  const navigationCards = useMemo(() => [
     {
       id: 'sales-reports',
       title: 'بطاقة المبيعات الشاملة والتقارير',
@@ -196,7 +195,7 @@ export default function SupervisorDashboard({ currentUser, onSwitchToPos, onLogo
       metric: 'نسخ وخروج',
       metricLabel: 'إغلاق شفت العمل'
     }
-  ];
+  ], [todaySales, safeBalance, totalItems, stockAlertsCount]);
 
   return (
     <div
@@ -223,7 +222,7 @@ export default function SupervisorDashboard({ currentUser, onSwitchToPos, onLogo
           top: 0,
           zIndex: 100,
           boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-          transition: 'all 0.2s ease'
+          transition: 'height 0.2s ease, padding 0.2s ease'
         }}
       >
         {/* Left: Branding & Branch Scoping */}
@@ -535,12 +534,16 @@ export default function SupervisorDashboard({ currentUser, onSwitchToPos, onLogo
         </div>
       </main>
 
-      {/* Exit & Backup Modal */}
-      <ExitBackupModal
-        open={exitBackupModalOpen}
-        onCancel={() => setExitBackupModalOpen(false)}
-        currentUser={currentUser}
-      />
+      {/* Exit & Backup Modal (lazy-loaded on first open) */}
+      {exitBackupModalOpen && (
+        <Suspense fallback={null}>
+          <ExitBackupModal
+            open={exitBackupModalOpen}
+            onCancel={() => setExitBackupModalOpen(false)}
+            currentUser={currentUser}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

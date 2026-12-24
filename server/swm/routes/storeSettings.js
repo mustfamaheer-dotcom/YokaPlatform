@@ -12,13 +12,10 @@ const SETTINGS_CACHE_KEY = 'swm:cache:store-settings';
  */
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const cached = await redis.get(SETTINGS_CACHE_KEY);
-    if (cached) {
-      return res.json({ success: true, data: JSON.parse(cached) });
-    }
-    const result = await query('SELECT key, value, label, updated_at FROM store_settings ORDER BY key ASC');
-    const rows = result.rows || result;
-    await redis.setex(SETTINGS_CACHE_KEY, 600, JSON.stringify(rows));
+    const rows = await redis.getOrSet(SETTINGS_CACHE_KEY, 600, async () => {
+      const result = await query('SELECT key, value, label, updated_at FROM store_settings ORDER BY key ASC');
+      return result.rows || result;
+    });
     return res.json({ success: true, data: rows });
   } catch (err) {
     console.error('Error fetching store settings:', err);
@@ -80,8 +77,12 @@ router.put('/shift-closure', requireAuth, requireRole(['super_admin', 'admin', '
       [sanitizedTime]
     );
 
-    // Reschedule cron dynamically
-    await scheduleDaily1AmShiftClose();
+    // Reschedule cron dynamically and invalidate settings cache
+    await Promise.all([
+      scheduleDaily1AmShiftClose(),
+      redis.del(SETTINGS_CACHE_KEY),
+      redis.delByPrefix('ecp:cache:store-settings')
+    ]);
 
     try {
       await logActivity(
@@ -140,7 +141,7 @@ router.put('/:key', requireAuth, requireRole(['super_admin', 'admin', 'superviso
       await logActivity(req.user?.id, 'UPDATE_STORE_SETTING', `تحديث الإعداد ${key} إلى: ${value}`);
     } catch (e) {}
 
-    await redis.del(SETTINGS_CACHE_KEY);
+    await redis.del(SETTINGS_CACHE_KEY, 'swm:cache:pos-settings', 'swm:cache:pos-expense-cats', 'swm:cache:loyalty-settings');
     await redis.delByPrefix('ecp:cache:store-settings');
     return res.json({ success: true, message: 'تم تحديث الإعداد بنجاح' });
   } catch (err) {
@@ -172,7 +173,7 @@ router.post('/bulk', requireAuth, requireRole(['super_admin', 'admin', 'supervis
       );
     }
 
-    await redis.del(SETTINGS_CACHE_KEY);
+    await redis.del(SETTINGS_CACHE_KEY, 'swm:cache:pos-settings', 'swm:cache:pos-expense-cats', 'swm:cache:loyalty-settings');
     await redis.delByPrefix('ecp:cache:store-settings');
 
     try {

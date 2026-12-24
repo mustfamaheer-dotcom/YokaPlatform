@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Card,
   Row,
@@ -38,6 +38,64 @@ import api from '../../../api';
 
 const { Title, Text, Paragraph } = Typography;
 
+const SAFE_TRANSFER_COLUMNS = [
+  {
+    title: 'رقم المرجع',
+    dataIndex: 'transfer_ref',
+    key: 'transfer_ref',
+    render: (v) => <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{v}</span>
+  },
+  {
+    title: 'المبلغ المحول',
+    dataIndex: 'amount',
+    key: 'amount',
+    render: (v) => (
+      <strong style={{ color: '#059669', fontSize: 13 }}>
+        {parseFloat(v || 0).toLocaleString()} ج.م
+      </strong>
+    )
+  },
+  {
+    title: 'طريقة التحويل',
+    dataIndex: 'transfer_method',
+    key: 'transfer_method',
+    render: (v) => {
+      if (v === 'manual_cash') return <Tag color="green">تسليم كاش مباشر</Tag>;
+      if (v === 'bank_deposit') return <Tag color="blue">إيداع بنكي</Tag>;
+      if (v === 'courier') return <Tag color="orange">تسليم لمندوب</Tag>;
+      return <Tag>{v}</Tag>;
+    }
+  },
+  {
+    title: 'تاريخ الطلب',
+    dataIndex: 'requested_at',
+    key: 'requested_at',
+    render: (v) => (v ? new Date(v).toLocaleString('ar-EG') : '—')
+  },
+  {
+    title: 'حالة التحويل',
+    dataIndex: 'status',
+    key: 'status',
+    align: 'center',
+    render: (v) => {
+      if (v === 'completed') return <Tag color="success">مكتمل ومؤكد بالخزينة الرئيسية</Tag>;
+      if (v === 'pending') return <Tag color="warning">معلق في انتظار استلام الإدارة</Tag>;
+      if (v === 'cancelled') return <Tag color="default">ملغى ومسترد للفرع</Tag>;
+      return <Tag>{v}</Tag>;
+    }
+  },
+  {
+    title: 'ملاحظات وتفاصيل',
+    dataIndex: 'notes',
+    key: 'notes',
+    render: (v, r) => (
+      <span style={{ fontSize: 12, color: '#64748b' }}>
+        {v || '—'} {r.reference_no ? `(إيصال: ${r.reference_no})` : ''}
+      </span>
+    )
+  }
+];
+
 export default function SafeTreasuryCard({ branchId, currentUser }) {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(false);
@@ -52,20 +110,21 @@ export default function SafeTreasuryCard({ branchId, currentUser }) {
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [form] = Form.useForm();
 
-  // Load Branch Safe and Transfers data
-  const loadTreasuryData = async () => {
+  // Load Branch Safe and Transfers data in parallel (eliminates sequential waterfall)
+  const loadTreasuryData = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
-      // 1. Fetch branch safe balances
-      const safeRes = await api.get('/api/swm/treasury/branch-safe', {
-        params: { branch_id: branchId }
-      });
+      const reqOpts = forceRefresh ? { forceRefresh: true } : {};
+      const [safeRes, trfRes] = await Promise.all([
+        api.get('/api/swm/treasury/branch-safe', {
+          params: { branch_id: branchId },
+          ...reqOpts
+        }),
+        api.get('/api/swm/treasury/transfers', reqOpts)
+      ]);
       if (safeRes.data.success && safeRes.data.data?.safe) {
         setSafeData(safeRes.data.data.safe);
       }
-
-      // 2. Fetch past transfers
-      const trfRes = await api.get('/api/swm/treasury/transfers');
       if (trfRes.data.success && Array.isArray(trfRes.data.data)) {
         // Filter transfers originating from this branch
         const branchTransfers = trfRes.data.data.filter(
@@ -78,16 +137,16 @@ export default function SafeTreasuryCard({ branchId, currentUser }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [branchId]);
 
   useEffect(() => {
     if (branchId) {
-      loadTreasuryData();
+      loadTreasuryData(false);
     }
-  }, [branchId]);
+  }, [branchId, loadTreasuryData]);
 
   // Handle Transfer to Main Safe Submission
-  const handleTransferSubmit = async (values) => {
+  const handleTransferSubmit = useCallback(async (values) => {
     setSubmitting(true);
     try {
       const payload = {
@@ -103,7 +162,7 @@ export default function SafeTreasuryCard({ branchId, currentUser }) {
         message.success(res.data.message || 'تم إرسال طلب تسليم النقدية بنجاح للخزينة الرئيسية');
         setIsTransferModalOpen(false);
         form.resetFields();
-        loadTreasuryData();
+        loadTreasuryData(true);
       } else {
         message.error(res.data.message || 'فشل في إرسال طلب التحويل');
       }
@@ -112,7 +171,7 @@ export default function SafeTreasuryCard({ branchId, currentUser }) {
     } finally {
       setSubmitting(false);
     }
-  };
+  }, [branchId, form, loadTreasuryData, message]);
 
   const cashAvail = parseFloat(safeData.cash_balance || 0);
 
@@ -337,7 +396,7 @@ export default function SafeTreasuryCard({ branchId, currentUser }) {
                 سجل تسليم وتحويل النقدية للخزينة الرئيسية
               </Text>
             </div>
-            <Button size="small" onClick={loadTreasuryData}>تحديث السجل</Button>
+            <Button size="small" onClick={() => loadTreasuryData(true)}>تحديث السجل</Button>
           </div>
 
           <Table
@@ -346,63 +405,7 @@ export default function SafeTreasuryCard({ branchId, currentUser }) {
             rowKey="id"
             pagination={{ pageSize: 5 }}
             locale={{ emptyText: 'لا توجد حركات تحويل نقدية مسجلة لهذا الفرع بعد' }}
-            columns={[
-              {
-                title: 'رقم المرجع',
-                dataIndex: 'transfer_ref',
-                key: 'transfer_ref',
-                render: (v) => <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{v}</span>
-              },
-              {
-                title: 'المبلغ المحول',
-                dataIndex: 'amount',
-                key: 'amount',
-                render: (v) => (
-                  <strong style={{ color: '#059669', fontSize: 13 }}>
-                    {parseFloat(v || 0).toLocaleString()} ج.م
-                  </strong>
-                )
-              },
-              {
-                title: 'طريقة التحويل',
-                dataIndex: 'transfer_method',
-                key: 'transfer_method',
-                render: (v) => {
-                  if (v === 'manual_cash') return <Tag color="green">تسليم كاش مباشر</Tag>;
-                  if (v === 'bank_deposit') return <Tag color="blue">إيداع بنكي</Tag>;
-                  if (v === 'courier') return <Tag color="orange">تسليم لمندوب</Tag>;
-                  return <Tag>{v}</Tag>;
-                }
-              },
-              {
-                title: 'تاريخ الطلب',
-                dataIndex: 'requested_at',
-                key: 'requested_at',
-                render: (v) => (v ? new Date(v).toLocaleString('ar-EG') : '—')
-              },
-              {
-                title: 'حالة التحويل',
-                dataIndex: 'status',
-                key: 'status',
-                align: 'center',
-                render: (v) => {
-                  if (v === 'completed') return <Tag color="success">مكتمل ومؤكد بالخزينة الرئيسية</Tag>;
-                  if (v === 'pending') return <Tag color="warning">معلق في انتظار استلام الإدارة</Tag>;
-                  if (v === 'cancelled') return <Tag color="default">ملغى ومسترد للفرع</Tag>;
-                  return <Tag>{v}</Tag>;
-                }
-              },
-              {
-                title: 'ملاحظات وتفاصيل',
-                dataIndex: 'notes',
-                key: 'notes',
-                render: (v, r) => (
-                  <span style={{ fontSize: 12, color: '#64748b' }}>
-                    {v || '—'} {r.reference_no ? `(إيصال: ${r.reference_no})` : ''}
-                  </span>
-                )
-              }
-            ]}
+            columns={SAFE_TRANSFER_COLUMNS}
           />
         </div>
       </Spin>

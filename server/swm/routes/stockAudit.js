@@ -47,15 +47,6 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
       branchJoinSql = `AND ib.branch_id = $${pIdx}`;
       params.push(bId);
       pIdx++;
-
-      try {
-        const [brRow] = await query('SELECT id, branch_name FROM branches WHERE id = $1', [bId]);
-        if (brRow) {
-          selectedBranchFallbackName = brRow.branch_name;
-        }
-      } catch (e) {
-        // Fallback to default
-      }
     }
 
     // Category filter
@@ -146,7 +137,7 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
         COALESCE(ib.sold_qty, 0) AS sold_qty,
         COALESCE(ib.returned_qty, 0) AS returned_qty,
         COALESCE(b.id, ${selectedBranchFallbackId ? selectedBranchFallbackId : 'NULL'}) AS branch_id,
-        COALESCE(b.branch_name, '${selectedBranchFallbackName.replace(/'/g, "''")}') AS branch_name,
+        b.branch_name,
         b.branch_code,
         b.branch_type,
         ib.id AS balance_id,
@@ -174,6 +165,12 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
     const outOfStockCount = parseInt(kpiRow.out_of_stock_count || 0, 10);
     const lowStockCount = parseInt(kpiRow.low_stock_count || 0, 10);
     const targetBranch = targetBranchRows[0] || null;
+    const resolvedFallbackName = targetBranch?.branch_name || selectedBranchFallbackName;
+    for (const item of paginatedItems) {
+      if (!item.branch_name) {
+        item.branch_name = resolvedFallbackName;
+      }
+    }
 
     return res.json({
       success: true,
@@ -282,25 +279,31 @@ router.post('/counts', requireAuth, requireRole(['super_admin', 'admin', 'invent
     const sessionCode = count_session || `STK-B${branchId}-${Date.now()}`;
     const dateVal = count_date || new Date().toISOString().slice(0, 10);
 
+    const validItems = items.filter(item => item.product_id);
     await transaction(async (client) => {
-      for (const item of items) {
-        if (!item.product_id) continue;
+      const CHUNK_SIZE = 100;
+      for (let i = 0; i < validItems.length; i += CHUNK_SIZE) {
+        const chunk = validItems.slice(i, i + CHUNK_SIZE);
+        const valuesSql = chunk
+          .map((_, idx) => `($${idx * 9 + 1}, $${idx * 9 + 2}, $${idx * 9 + 3}, $${idx * 9 + 4}, $${idx * 9 + 5}, $${idx * 9 + 6}, $${idx * 9 + 7}, $${idx * 9 + 8}, $${idx * 9 + 9}, 'submitted', NOW(), NOW())`)
+          .join(', ');
+        const insertParams = chunk.flatMap(item => [
+          sessionCode,
+          branchId,
+          item.product_id,
+          item.variant_id || null,
+          parseInt(item.system_qty || 0, 10),
+          parseInt(item.actual_qty || 0, 10),
+          item.notes || notes || null,
+          req.user.id,
+          dateVal
+        ]);
         await client.query(
           `INSERT INTO inventory_counts (
              count_session, branch_id, product_id, variant_id, system_qty,
              actual_qty, notes, counted_by, count_date, status, created_at, updated_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'submitted', NOW(), NOW())`,
-          [
-            sessionCode,
-            branchId,
-            item.product_id,
-            item.variant_id || null,
-            parseInt(item.system_qty || 0, 10),
-            parseInt(item.actual_qty || 0, 10),
-            item.notes || notes || null,
-            req.user.id,
-            dateVal
-          ]
+           ) VALUES ${valuesSql}`,
+          insertParams
         );
       }
     });

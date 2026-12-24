@@ -30,8 +30,8 @@ const app = express();
 // Trust reverse proxy (Traefik / Coolify / Nginx) for accurate IP rate-limiting & SSL offloading
 app.set('trust proxy', 1);
 
-// 1. Performance: Compression middleware (Gzip/Brotli)
-app.use(compression());
+// 1. Performance: Compression middleware (Gzip/Brotli), skipping tiny payloads (<1KB)
+app.use(compression({ threshold: 1024 }));
 
 // 2. Security: Hardened HTTP Headers via Helmet
 app.use(helmet({
@@ -289,25 +289,23 @@ app.use('/uploads', (req, res) => {
 });
 
 // Dedicated handler for Firebase Messaging Service Worker (both root '/' and '/swm-admin/')
+const resolvedSwPath = resolveFirstExisting([
+  path.join(__dirname, 'client-swm/public/firebase-messaging-sw.js'),
+  path.join(__dirname, '../../client-swm/public/firebase-messaging-sw.js'),
+  path.join(process.cwd(), 'client-swm/public/firebase-messaging-sw.js'),
+  path.join(__dirname, 'client-swm/dist/firebase-messaging-sw.js'),
+  path.join(__dirname, '../../client-swm/dist/firebase-messaging-sw.js'),
+  path.join(process.cwd(), 'client-swm/dist/firebase-messaging-sw.js'),
+  path.join(process.cwd(), 'dist-deploy/client-swm/dist/firebase-messaging-sw.js'),
+  path.join(__dirname, 'client-ecp/public/firebase-messaging-sw.js'),
+  path.join(__dirname, '../../client-ecp/public/firebase-messaging-sw.js'),
+]);
 const serveFirebaseMessagingWorker = (req, res) => {
-  const candidateSwPaths = [
-    path.join(__dirname, 'client-swm/public/firebase-messaging-sw.js'),
-    path.join(__dirname, '../../client-swm/public/firebase-messaging-sw.js'),
-    path.join(process.cwd(), 'client-swm/public/firebase-messaging-sw.js'),
-    path.join(__dirname, 'client-swm/dist/firebase-messaging-sw.js'),
-    path.join(__dirname, '../../client-swm/dist/firebase-messaging-sw.js'),
-    path.join(process.cwd(), 'client-swm/dist/firebase-messaging-sw.js'),
-    path.join(process.cwd(), 'dist-deploy/client-swm/dist/firebase-messaging-sw.js'),
-    path.join(__dirname, 'client-ecp/public/firebase-messaging-sw.js'),
-    path.join(__dirname, '../../client-ecp/public/firebase-messaging-sw.js'),
-  ];
-  for (const swPath of candidateSwPaths) {
-    if (fs.existsSync(swPath)) {
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Service-Worker-Allowed', '/');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      return res.sendFile(path.resolve(swPath));
-    }
+  if (resolvedSwPath) {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    return res.sendFile(path.resolve(resolvedSwPath));
   }
   res.status(404).type('text/plain').send('// Service worker not found');
 };
@@ -316,21 +314,19 @@ app.get('/firebase-messaging-sw.js', serveFirebaseMessagingWorker);
 app.get('/swm-admin/firebase-messaging-sw.js', serveFirebaseMessagingWorker);
 
 // Dedicated handler for PWA manifest
+const resolvedManifestPath = resolveFirstExisting([
+  path.join(__dirname, 'client-swm/public/manifest.json'),
+  path.join(__dirname, '../../client-swm/public/manifest.json'),
+  path.join(process.cwd(), 'client-swm/public/manifest.json'),
+  path.join(__dirname, 'client-swm/dist/manifest.json'),
+  path.join(__dirname, '../../client-swm/dist/manifest.json'),
+  path.join(process.cwd(), 'client-swm/dist/manifest.json'),
+]);
 const serveManifest = (req, res) => {
-  const candidateManifestPaths = [
-    path.join(__dirname, 'client-swm/public/manifest.json'),
-    path.join(__dirname, '../../client-swm/public/manifest.json'),
-    path.join(process.cwd(), 'client-swm/public/manifest.json'),
-    path.join(__dirname, 'client-swm/dist/manifest.json'),
-    path.join(__dirname, '../../client-swm/dist/manifest.json'),
-    path.join(process.cwd(), 'client-swm/dist/manifest.json'),
-  ];
-  for (const mPath of candidateManifestPaths) {
-    if (fs.existsSync(mPath)) {
-      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      return res.sendFile(path.resolve(mPath));
-    }
+  if (resolvedManifestPath) {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    return res.sendFile(path.resolve(resolvedManifestPath));
   }
   res.status(404).type('text/plain').send('Manifest not found');
 };

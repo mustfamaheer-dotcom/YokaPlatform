@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, memo } from 'react';
 import JsBarcode from 'jsbarcode';
 
-export default function BarcodeImage({
+const BarcodeImage = memo(function BarcodeImage({
   value,
   width = 1.6,
   height = 45,
@@ -81,4 +81,6 @@ export default function BarcodeImage({
       <svg ref={svgRef} style={{ maxWidth: '100%', height: 'auto', display: 'block' }} />
     </div>
   );
-}
+});
+
+export default BarcodeImage;

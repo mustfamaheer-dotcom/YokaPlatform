@@ -65,29 +65,37 @@ async function getMainWarehouseSafe(client = null) {
   const mainBranch = resBranch.rows ? resBranch.rows[0] : resBranch[0];
   if (!mainBranch) throw new Error('الفرع الرئيسي للمنشأة غير موجود');
 
-  let resSafe = await db.query(`SELECT * FROM branch_safes WHERE branch_id = $1`, [mainBranch.id]);
+  let [resSafe, resReg] = await Promise.all([
+    db.query(`SELECT * FROM branch_safes WHERE branch_id = $1`, [mainBranch.id]),
+    db.query(
+      `SELECT * FROM cash_registers WHERE branch_id = $1 AND is_main = true ORDER BY id ASC LIMIT 1`,
+      [mainBranch.id]
+    )
+  ]);
   let safe = resSafe.rows ? resSafe.rows[0] : resSafe[0];
-  if (!safe) {
-    const resCreate = await db.query(
-      `INSERT INTO branch_safes (branch_id, safe_name, cash_balance, visa_balance, transfer_balance)
-       VALUES ($1, $2, 0, 0, 0) RETURNING *`,
-      [mainBranch.id, `خزينة ${mainBranch.branch_name}`]
-    );
-    safe = resCreate.rows ? resCreate.rows[0] : resCreate[0];
-  }
-
-  let resReg = await db.query(
-    `SELECT * FROM cash_registers WHERE branch_id = $1 AND is_main = true ORDER BY id ASC LIMIT 1`,
-    [mainBranch.id]
-  );
   let reg = resReg.rows ? resReg.rows[0] : resReg[0];
-  if (!reg) {
-    const resCreateReg = await db.query(
-      `INSERT INTO cash_registers (register_code, branch_id, register_name, is_main, current_balance, opening_balance, status, created_at, updated_at)
-       VALUES ($1, $2, $3, true, 0, 0, 'open', NOW(), NOW()) RETURNING *`,
-      [`REG-HQ-01`, mainBranch.id, `الخزينة المركزية`]
+
+  const createPromises = [];
+  if (!safe) {
+    createPromises.push(
+      db.query(
+        `INSERT INTO branch_safes (branch_id, safe_name, cash_balance, visa_balance, transfer_balance)
+         VALUES ($1, $2, 0, 0, 0) RETURNING *`,
+        [mainBranch.id, `خزينة ${mainBranch.branch_name}`]
+      ).then((r) => { safe = r.rows ? r.rows[0] : r[0]; })
     );
-    reg = resCreateReg.rows ? resCreateReg.rows[0] : resCreateReg[0];
+  }
+  if (!reg) {
+    createPromises.push(
+      db.query(
+        `INSERT INTO cash_registers (register_code, branch_id, register_name, is_main, current_balance, opening_balance, status, created_at, updated_at)
+         VALUES ($1, $2, $3, true, 0, 0, 'open', NOW(), NOW()) RETURNING *`,
+        [`REG-HQ-01`, mainBranch.id, `الخزينة المركزية`]
+      ).then((r) => { reg = r.rows ? r.rows[0] : r[0]; })
+    );
+  }
+  if (createPromises.length > 0) {
+    await Promise.all(createPromises);
   }
 
   return { mainBranch, safe, reg };

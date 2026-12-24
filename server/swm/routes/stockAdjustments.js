@@ -71,17 +71,7 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    // Count Total
-    const [countResult] = await query(
-      `SELECT COUNT(sa.id) AS total
-       FROM stock_adjustments sa
-       JOIN branches b ON b.id = sa.branch_id
-       ${whereSql}`,
-      params
-    );
-    const total = parseInt(countResult?.total || 0, 10);
-
-    // Fetch Paginated Rows
+    // Count Total and Fetch Paginated Rows in parallel
     const sql = `
       SELECT
         sa.*,
@@ -101,7 +91,17 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
       LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const vouchers = await query(sql, params);
+    const [[countResult], vouchers] = await Promise.all([
+      query(
+        `SELECT COUNT(sa.id) AS total
+         FROM stock_adjustments sa
+         JOIN branches b ON b.id = sa.branch_id
+         ${whereSql}`,
+        params
+      ),
+      query(sql, params)
+    ]);
+    const total = parseInt(countResult?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -127,25 +127,42 @@ router.get('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
   try {
     const { id } = req.params;
 
-    const [voucher] = await query(
-      `SELECT
-        sa.*,
-        b.branch_name,
-        b.branch_code,
-        b.branch_type,
-        b.phone AS branch_phone,
-        b.address AS branch_address,
-        uc.full_name AS created_by_name,
-        uc.username AS created_by_username,
-        ua.full_name AS approved_by_name,
-        ua.username AS approved_by_username
-      FROM stock_adjustments sa
-      JOIN branches b ON b.id = sa.branch_id
-      LEFT JOIN users uc ON uc.id = sa.created_by
-      LEFT JOIN users ua ON ua.id = sa.approved_by
-      WHERE sa.id = $1`,
-      [id]
-    );
+    const [[voucher], items] = await Promise.all([
+      query(
+        `SELECT
+          sa.*,
+          b.branch_name,
+          b.branch_code,
+          b.branch_type,
+          b.phone AS branch_phone,
+          b.address AS branch_address,
+          uc.full_name AS created_by_name,
+          uc.username AS created_by_username,
+          ua.full_name AS approved_by_name,
+          ua.username AS approved_by_username
+        FROM stock_adjustments sa
+        JOIN branches b ON b.id = sa.branch_id
+        LEFT JOIN users uc ON uc.id = sa.created_by
+        LEFT JOIN users ua ON ua.id = sa.approved_by
+        WHERE sa.id = $1`,
+        [id]
+      ),
+      query(
+        `SELECT
+          sai.*,
+          p.barcode,
+          c.category_name,
+          COALESCE(v.color, p.color) AS color,
+          COALESCE(v.size, p.size) AS size
+        FROM stock_adjustment_items sai
+        JOIN products p ON p.id = sai.product_id
+        LEFT JOIN product_categories c ON c.id = p.category_id
+        LEFT JOIN product_variants v ON v.id = sai.variant_id
+        WHERE sai.adjustment_id = $1
+        ORDER BY sai.id ASC`,
+        [id]
+      )
+    ]);
 
     if (!voucher) {
       return res.status(404).json({ success: false, message: 'سند التسوية غير موجود' });
@@ -156,22 +173,6 @@ router.get('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
     if (isBranchAccount && voucher.branch_id !== req.user.branchId) {
       return res.status(403).json({ success: false, message: 'غير مصرح لك بعرض سندات تسوية لفروع أخرى' });
     }
-
-    const items = await query(
-      `SELECT
-        sai.*,
-        p.barcode,
-        c.category_name,
-        COALESCE(v.color, p.color) AS color,
-        COALESCE(v.size, p.size) AS size
-      FROM stock_adjustment_items sai
-      JOIN products p ON p.id = sai.product_id
-      LEFT JOIN product_categories c ON c.id = p.category_id
-      LEFT JOIN product_variants v ON v.id = sai.variant_id
-      WHERE sai.adjustment_id = $1
-      ORDER BY sai.id ASC`,
-      [id]
-    );
 
     return res.json({
       success: true,

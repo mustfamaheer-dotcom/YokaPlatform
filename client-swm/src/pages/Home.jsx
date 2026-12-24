@@ -353,7 +353,9 @@ export default function Home({ currentUser, onNavigate }) {
 
     window.addEventListener('ecp-orders-updated', handleOrdersChange);
     window.addEventListener('focus', handleOrdersChange);
-    const interval = setInterval(fetchPendingOrdersCount, 20000);
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchPendingOrdersCount();
+    }, 20000);
 
     return () => {
       window.removeEventListener('ecp-orders-updated', handleOrdersChange);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Home as HomeIcon,
@@ -83,10 +83,10 @@ const { RangePicker } = DatePicker;
 
 export default function AdminJournals({ currentUser: propCurrentUser }) {
   const navigate = useNavigate();
-  const storedUser = (() => {
+  const user = useMemo(() => {
+    if (propCurrentUser) return propCurrentUser;
     try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch (e) { return {}; }
-  })();
-  const user = propCurrentUser || storedUser;
+  }, [propCurrentUser]);
   const userBranchId = user?.branch_id || user?.branchId;
   const isSuperAdmin = user?.role === 'super_admin';
   const isCentralAdmin = isSuperAdmin || (
@@ -268,7 +268,7 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
   };
 
   // Columns for Expenses Table
-  const expenseColumns = [
+  const expenseColumns = useMemo(() => [
     {
       title: 'رقم الإذن / المرجع',
       dataIndex: 'expense_ref',
@@ -357,10 +357,10 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Tooltip>
       )
     }
-  ];
+  ], []);
 
   // Columns for Payroll By Employee Table
-  const employeePayrollColumns = [
+  const employeePayrollColumns = useMemo(() => [
     {
       title: 'اسم الموظف / المستلم',
       dataIndex: 'employee_name',
@@ -396,10 +396,10 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Text>
       )
     }
-  ];
+  ], []);
 
   // Columns for Branch Net Inflow Table
-  const branchInflowColumns = [
+  const branchInflowColumns = useMemo(() => [
     {
       title: 'الفرع / المستودع',
       dataIndex: 'branch_name',
@@ -450,10 +450,10 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Space>
       )
     }
-  ];
+  ], []);
 
   // Columns for Stock Transfers Table
-  const transferColumns = [
+  const transferColumns = useMemo(() => [
     {
       title: 'رقم إذن التحويل',
       dataIndex: 'transfer_number',
@@ -513,10 +513,10 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Tooltip>
       )
     }
-  ];
+  ], []);
 
   // Columns for All Administrative Operations Unified Timeline
-  const allOperationsColumns = [
+  const allOperationsColumns = useMemo(() => [
     {
       title: 'نوع العملية الإدارية',
       key: 'operation_title',
@@ -641,10 +641,10 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Tooltip>
       )
     }
-  ];
+  ], []);
 
   // Columns for Stock Adjustments Table (سندات التسوية المخزنية)
-  const stockAdjustmentColumns = [
+  const stockAdjustmentColumns = useMemo(() => [
     {
       title: 'رقم سند التسوية',
       dataIndex: 'adjustment_number',
@@ -738,10 +738,10 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Tooltip>
       )
     }
-  ];
+  ], []);
 
   // Columns for Cash Transfers Table (تحويلات الفرع للخزنة الرئيسية)
-  const cashTransferColumns = [
+  const cashTransferColumns = useMemo(() => [
     {
       title: 'رقم الإذن',
       dataIndex: 'reference_no',
@@ -823,10 +823,10 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Tooltip>
       )
     }
-  ];
+  ], []);
 
   // Columns for Supplier Payments Table
-  const supplierPaymentColumns = [
+  const supplierPaymentColumns = useMemo(() => [
     {
       title: 'رقم السند',
       dataIndex: 'payment_ref',
@@ -890,10 +890,10 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Tooltip>
       )
     }
-  ];
+  ], []);
 
   // Columns for Purchase Invoices Table
-  const purchaseColumns = [
+  const purchaseColumns = useMemo(() => [
     {
       title: 'رقم فاتورة الشراء',
       dataIndex: 'invoice_number',
@@ -962,7 +962,7 @@ export default function AdminJournals({ currentUser: propCurrentUser }) {
         </Tooltip>
       )
     }
-  ];
+  ], []);
 
   const { expenses, operations, profitability } = data;
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useDeferredValue } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Card,
@@ -32,145 +32,65 @@ import yokaLogo from '../../../assets/yokaStoreTransparent.png';
 
 const { Title, Text, Paragraph } = Typography;
 
-export default function StockAlertsPage({ currentUser }) {
-  const navigate = useNavigate();
-  const branchId = currentUser?.branch_id || currentUser?.branchId || 1;
-  const branchName = currentUser?.branch_name || currentUser?.branchName || 'الفرع الحالي';
-
-  const [loading, setLoading] = useState(false);
-  const [alertsData, setAlertsData] = useState({ summary: {}, items: [] });
-  const [filterType, setFilterType] = useState('all'); // 'all' | 'out_of_stock' | 'low_stock'
-  const [searchQuery, setSearchQuery] = useState('');
-
-  const fetchAlerts = async () => {
-    setLoading(true);
-    try {
-      const res = await api.get('/api/swm/products/stock-alerts', {
-        params: { branch_id: branchId }
-      });
-      if (res.data.success) {
-        setAlertsData(res.data.data);
-      }
-    } catch (err) {
-      console.error('Failed to load stock alerts:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchAlerts();
-  }, [branchId]);
-
-  const handleBack = () => {
-    if (currentUser?.role === 'salesperson') {
-      navigate('/pos');
-    } else if (currentUser?.role === 'supervisor') {
-      navigate('/supervisor-dashboard');
-    } else {
-      navigate('/dashboard');
-    }
-  };
-
-  const summary = alertsData.summary || {
-    total_alerts: 0,
-    out_of_stock_count: 0,
-    low_stock_count: 0
-  };
-
-  // Filter items in memory based on filterType and searchQuery
-  const filteredItems = (alertsData.items || []).filter((item) => {
-    if (filterType === 'out_of_stock' && item.system_qty > 0) return false;
-    if (filterType === 'low_stock' && (item.system_qty <= 0 || item.system_qty > 2)) return false;
-
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      const name = (item.product_name || '').toLowerCase();
-      const code = (item.product_code || '').toLowerCase();
-      const barcode = (item.barcode || '').toLowerCase();
-      const cat = (item.category_name || '').toLowerCase();
-      return name.includes(q) || code.includes(q) || barcode.includes(q) || cat.includes(q);
-    }
-    return true;
-  });
-
-  const columns = [
-    {
-      title: 'كود / باركود الصنف',
-      key: 'code',
-      width: 170,
-      render: (_, r) => (
-        <div>
-          <div style={{ fontWeight: 700, color: '#0f172a', fontFamily: 'monospace' }}>
-            {r.product_code || '---'}
+const ALERT_COLUMNS = [
+  {
+    title: 'كود / باركود الصنف',
+    key: 'code',
+    width: 170,
+    render: (_, r) => (
+      <div>
+        <div style={{ fontWeight: 700, color: '#0f172a', fontFamily: 'monospace' }}>
+          {r.product_code || '---'}
+        </div>
+        {r.barcode && (
+          <div style={{ fontSize: 11, color: '#64748b' }}>
+            باركود: {r.barcode}
           </div>
-          {r.barcode && (
-            <div style={{ fontSize: 11, color: '#64748b' }}>
-              باركود: {r.barcode}
-            </div>
+        )}
+      </div>
+    )
+  },
+  {
+    title: 'اسم الصنف والمواصفات',
+    dataIndex: 'product_name',
+    key: 'product_name',
+    render: (val, r) => (
+      <div>
+        <div style={{ fontWeight: 800, color: '#1e293b', fontSize: 14 }}>
+          {val}
+        </div>
+        <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+          {r.category_name && (
+            <Tag color="geekblue" style={{ fontSize: 11, borderRadius: 4, margin: 0 }}>
+              {r.category_name}
+            </Tag>
+          )}
+          {r.color && (
+            <Tag color="default" style={{ fontSize: 11, borderRadius: 4, margin: 0 }}>
+              اللون: {r.color}
+            </Tag>
+          )}
+          {r.size && (
+            <Tag color="default" style={{ fontSize: 11, borderRadius: 4, margin: 0 }}>
+              المقاس: {r.size}
+            </Tag>
           )}
         </div>
-      )
-    },
-    {
-      title: 'اسم الصنف والمواصفات',
-      dataIndex: 'product_name',
-      key: 'product_name',
-      render: (val, r) => (
-        <div>
-          <div style={{ fontWeight: 800, color: '#1e293b', fontSize: 14 }}>
-            {val}
-          </div>
-          <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-            {r.category_name && (
-              <Tag color="geekblue" style={{ fontSize: 11, borderRadius: 4, margin: 0 }}>
-                {r.category_name}
-              </Tag>
-            )}
-            {r.color && (
-              <Tag color="default" style={{ fontSize: 11, borderRadius: 4, margin: 0 }}>
-                اللون: {r.color}
-              </Tag>
-            )}
-            {r.size && (
-              <Tag color="default" style={{ fontSize: 11, borderRadius: 4, margin: 0 }}>
-                المقاس: {r.size}
-              </Tag>
-            )}
-          </div>
-        </div>
-      )
-    },
-    {
-      title: 'الرصيد المتبقي (الكمية)',
-      dataIndex: 'system_qty',
-      key: 'system_qty',
-      width: 160,
-      align: 'center',
-      render: (qty) => {
-        const num = parseInt(qty || 0, 10);
-        if (num <= 0) {
-          return (
-            <Tag
-              color="error"
-              style={{
-                fontSize: 13,
-                fontWeight: 800,
-                padding: '4px 12px',
-                borderRadius: 8,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5
-              }}
-            >
-              <XCircle size={15} />
-              <span>نفد (0 قطع)</span>
-            </Tag>
-          );
-        }
+      </div>
+    )
+  },
+  {
+    title: 'الرصيد المتبقي (الكمية)',
+    dataIndex: 'system_qty',
+    key: 'system_qty',
+    width: 160,
+    align: 'center',
+    render: (qty) => {
+      const num = parseInt(qty || 0, 10);
+      if (num <= 0) {
         return (
           <Tag
-            color="warning"
+            color="error"
             style={{
               fontSize: 13,
               fontWeight: 800,
@@ -181,45 +101,132 @@ export default function StockAlertsPage({ currentUser }) {
               gap: 5
             }}
           >
-            <AlertTriangle size={15} />
-            <span>حرج ({num} {num === 1 ? 'قطعة' : 'قطع'})</span>
+            <XCircle size={15} />
+            <span>نفد (0 قطع)</span>
           </Tag>
         );
       }
-    },
-    {
-      title: 'سعر البيع للجمهور',
-      dataIndex: 'selling_price',
-      key: 'selling_price',
-      width: 140,
-      align: 'left',
-      render: (v) => (
-        <strong style={{ color: '#0f172a', fontSize: 13.5 }}>
-          {parseFloat(v || 0).toLocaleString()} ج.م
-        </strong>
-      )
-    },
-    {
-      title: 'حالة الصنف',
-      key: 'status',
-      width: 140,
-      render: (_, r) => {
-        const isOut = parseInt(r.system_qty || 0, 10) <= 0;
-        return (
-          <span
-            style={{
-              display: 'inline-block',
-              fontSize: 12,
-              fontWeight: 700,
-              color: isOut ? '#dc2626' : '#d97706'
-            }}
-          >
-            {isOut ? 'غير متاح للبيع الفوري' : 'متبقي كمية محدودة'}
-          </span>
-        );
-      }
+      return (
+        <Tag
+          color="warning"
+          style={{
+            fontSize: 13,
+            fontWeight: 800,
+            padding: '4px 12px',
+            borderRadius: 8,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5
+          }}
+        >
+          <AlertTriangle size={15} />
+          <span>حرج ({num} {num === 1 ? 'قطعة' : 'قطع'})</span>
+        </Tag>
+      );
     }
-  ];
+  },
+  {
+    title: 'سعر البيع للجمهور',
+    dataIndex: 'selling_price',
+    key: 'selling_price',
+    width: 140,
+    align: 'left',
+    render: (v) => (
+      <strong style={{ color: '#0f172a', fontSize: 13.5 }}>
+        {parseFloat(v || 0).toLocaleString()} ج.م
+      </strong>
+    )
+  },
+  {
+    title: 'حالة الصنف',
+    key: 'status',
+    width: 140,
+    render: (_, r) => {
+      const isOut = parseInt(r.system_qty || 0, 10) <= 0;
+      return (
+        <span
+          style={{
+            display: 'inline-block',
+            fontSize: 12,
+            fontWeight: 700,
+            color: isOut ? '#dc2626' : '#d97706'
+          }}
+        >
+          {isOut ? 'غير متاح للبيع الفوري' : 'متبقي كمية محدودة'}
+        </span>
+      );
+    }
+  }
+];
+
+const alertRowKey = (r) => `${r.id}-${r.variant_id || 0}`;
+
+export default function StockAlertsPage({ currentUser }) {
+  const navigate = useNavigate();
+  const branchId = currentUser?.branch_id || currentUser?.branchId || 1;
+  const branchName = currentUser?.branch_name || currentUser?.branchName || 'الفرع الحالي';
+
+  const [loading, setLoading] = useState(false);
+  const [alertsData, setAlertsData] = useState({ summary: {}, items: [] });
+  const [filterType, setFilterType] = useState('all'); // 'all' | 'out_of_stock' | 'low_stock'
+  const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const fetchAlerts = useCallback(async (forceRefresh = false) => {
+    setLoading(true);
+    try {
+      const res = await api.get('/api/swm/products/stock-alerts', {
+        params: { branch_id: branchId },
+        ...(forceRefresh ? { forceRefresh: true } : {})
+      });
+      if (res.data.success) {
+        setAlertsData(res.data.data);
+      }
+    } catch (err) {
+      console.error('Failed to load stock alerts:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [branchId]);
+
+  useEffect(() => {
+    fetchAlerts(false);
+  }, [fetchAlerts]);
+
+  const handleBack = useCallback(() => {
+    if (currentUser?.role === 'salesperson') {
+      navigate('/pos');
+    } else if (currentUser?.role === 'supervisor') {
+      navigate('/supervisor-dashboard');
+    } else {
+      navigate('/dashboard');
+    }
+  }, [currentUser?.role, navigate]);
+
+  const summary = alertsData.summary || {
+    total_alerts: 0,
+    out_of_stock_count: 0,
+    low_stock_count: 0
+  };
+
+  // Filter items in memory based on filterType and deferredSearchQuery
+  const filteredItems = useMemo(() => {
+    const items = alertsData.items || [];
+    const q = deferredSearchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      if (filterType === 'out_of_stock' && item.system_qty > 0) return false;
+      if (filterType === 'low_stock' && (item.system_qty <= 0 || item.system_qty > 2)) return false;
+
+      if (q) {
+        const name = (item.product_name || '').toLowerCase();
+        const code = (item.product_code || '').toLowerCase();
+        const barcode = (item.barcode || '').toLowerCase();
+        const cat = (item.category_name || '').toLowerCase();
+        return name.includes(q) || code.includes(q) || barcode.includes(q) || cat.includes(q);
+      }
+      return true;
+    });
+  }, [alertsData.items, filterType, deferredSearchQuery]);
 
   return (
     <div
@@ -271,7 +278,7 @@ export default function StockAlertsPage({ currentUser }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <Button
             icon={<RefreshCw size={15} style={{ marginLeft: 6 }} />}
-            onClick={fetchAlerts}
+            onClick={() => fetchAlerts(true)}
             loading={loading}
           >
             تحديث
@@ -316,7 +323,7 @@ export default function StockAlertsPage({ currentUser }) {
                 borderRadius: 14,
                 padding: '20px',
                 cursor: 'pointer',
-                transition: 'all 0.2s ease',
+                transition: 'background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease',
                 boxShadow: '0 2px 8px rgba(0,0,0,0.04)'
               }}
             >
@@ -358,7 +365,7 @@ export default function StockAlertsPage({ currentUser }) {
                 borderRadius: 14,
                 padding: '20px',
                 cursor: 'pointer',
-                transition: 'all 0.2s ease',
+                transition: 'background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease',
                 boxShadow: '0 2px 8px rgba(239, 68, 68, 0.08)'
               }}
             >
@@ -400,7 +407,7 @@ export default function StockAlertsPage({ currentUser }) {
                 borderRadius: 14,
                 padding: '20px',
                 cursor: 'pointer',
-                transition: 'all 0.2s ease',
+                transition: 'background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease',
                 boxShadow: '0 2px 8px rgba(245, 158, 11, 0.08)'
               }}
             >
@@ -504,8 +511,8 @@ export default function StockAlertsPage({ currentUser }) {
           <Table
             loading={loading}
             dataSource={filteredItems}
-            columns={columns}
-            rowKey={(r) => `${r.id}-${r.variant_id || 0}`}
+            columns={ALERT_COLUMNS}
+            rowKey={alertRowKey}
             pagination={{ pageSize: 12, showSizeChanger: true }}
             locale={{
               emptyText: (

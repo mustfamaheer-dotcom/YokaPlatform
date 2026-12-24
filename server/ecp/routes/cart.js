@@ -230,12 +230,13 @@ router.put('/items/:id', async (req, res) => {
     const { quantity } = req.body;
     const newQty = parseInt(quantity, 10);
 
-    const [item] = await query(`SELECT * FROM ecp_cart_items WHERE id = $1`, [id]);
+    const [[item], cart] = await Promise.all([
+      query(`SELECT * FROM ecp_cart_items WHERE id = $1`, [id]),
+      getOrCreateCart(req)
+    ]);
     if (!item) {
       return res.status(404).json({ success: false, message: 'Cart item not found' });
     }
-
-    const cart = await getOrCreateCart(req);
 
     if (newQty <= 0) {
       await query(`DELETE FROM ecp_cart_items WHERE id = $1`, [id]);

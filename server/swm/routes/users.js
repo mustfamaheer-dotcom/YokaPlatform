@@ -176,6 +176,9 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'warehouse_ma
 
     const newUser = rows[0];
 
+    const redis = require('../../shared/redis');
+    await redis.del('swm:cache:orders:staff-preparers');
+
     logActivity({
       userId: req.user.id,
       branchId: branch_id ? parseInt(branch_id, 10) : null,
@@ -257,6 +260,10 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'warehouse_
         id
       ]
     );
+
+    const redis = require('../../shared/redis');
+    await redis.del(`wm:perms:${id}`);
+    await redis.del('swm:cache:orders:staff-preparers');
 
     logActivity({
       userId: req.user.id,

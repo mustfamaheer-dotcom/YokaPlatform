@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Button, Tag, Space, App, Dropdown } from 'antd';
+import { Button, Tag, Space, App, Dropdown, Grid } from 'antd';
 import {
   ArrowRight,
   ScanLine,
@@ -12,7 +12,7 @@ import {
   LayoutDashboard,
   MoreVertical
 } from 'lucide-react';
-import api from '../../../api';
+import api, { clearApiCache } from '../../../api';
 import yokaLogo from '../../../assets/yokaStoreTransparent.png';
 
 export default function SupervisorPageLayout({
@@ -24,25 +24,17 @@ export default function SupervisorPageLayout({
 }) {
   const navigate = useNavigate();
   const { message } = App.useApp();
-  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1200);
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
+  const isTablet = Boolean(screens.md && !screens.lg);
 
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isMobile = windowWidth < 768;
-  const isTablet = windowWidth >= 768 && windowWidth < 1024;
-
-  const branchId = currentUser?.branch_id || currentUser?.branchId || 1;
   const branchName = currentUser?.branch_name || currentUser?.branchName || 'الفرع الرئيسي';
 
-  const handleReturnToPos = () => {
+  const handleReturnToPos = useCallback(() => {
     navigate('/pos');
-  };
+  }, [navigate]);
 
-  const handleLockToCashier = async () => {
+  const handleLockToCashier = useCallback(async () => {
     try {
       const res = await api.post('/api/auth/switch-to-cashier');
       if (res.data.success) {
@@ -56,9 +48,9 @@ export default function SupervisorPageLayout({
     } catch (err) {
       message.error(err.response?.data?.message || 'فشل في قفل وضع المشرف');
     }
-  };
+  }, [message, navigate]);
 
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
     try {
       const refreshToken = localStorage.getItem('refreshToken');
       if (refreshToken) {
@@ -67,12 +59,13 @@ export default function SupervisorPageLayout({
     } catch (e) {
       // ignore
     } finally {
+      clearApiCache();
       localStorage.clear();
       navigate('/login', { replace: true });
     }
-  };
+  }, [navigate]);
 
-  const mobileNavMenu = {
+  const mobileNavMenu = useMemo(() => ({
     items: [
       {
         key: 'home',
@@ -107,7 +100,7 @@ export default function SupervisorPageLayout({
         onClick: handleLockToCashier
       }
     ]
-  };
+  }), [navigate, branchName, handleLockToCashier]);
 
   return (
     <div
@@ -139,7 +132,7 @@ export default function SupervisorPageLayout({
           top: 0,
           zIndex: 100,
           boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-          transition: 'all 0.2s ease'
+          transition: 'height 0.2s ease, padding 0.2s ease'
         }}
       >
         {/* Left: Back to Hub Button & Page Title */}

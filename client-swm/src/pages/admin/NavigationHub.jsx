@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback, useDeferredValue } from 'react';
 import {
   Search,
   ArrowRight,
@@ -33,6 +33,7 @@ export default function NavigationHub({
 }) {
   const [internalCategory, setInternalCategory] = useState(activeCategory);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Sync if prop changes
   React.useEffect(() => {
@@ -46,37 +47,36 @@ export default function NavigationHub({
   }, [internalCategory]);
 
   // Handle Category selection
-  const handleCategoryClick = (categoryId) => {
+  const handleCategoryClick = useCallback((categoryId) => {
     if (onSelectCategory) {
       onSelectCategory(categoryId);
     }
     setInternalCategory(categoryId);
     setSearchQuery('');
-  };
+  }, [onSelectCategory]);
 
   // Back to Main Hub
-  const handleBackToMain = () => {
+  const handleBackToMain = useCallback(() => {
     if (onSelectCategory) {
       onSelectCategory(null);
     }
     setInternalCategory(null);
     setSearchQuery('');
-  };
+  }, [onSelectCategory]);
 
   // Filtered pages for global search
   const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     if (!q) return null;
 
-    const allPages = getAllPages();
-    return allPages.filter(
+    return getAllPages().filter(
       (page) =>
         page.title.toLowerCase().includes(q) ||
         page.subtitle?.toLowerCase().includes(q) ||
         page.categoryTitle?.toLowerCase().includes(q) ||
         page.id.toLowerCase().includes(q)
     );
-  }, [searchQuery]);
+  }, [deferredSearchQuery]);
 
   const branchName =
     currentUser?.branchName || currentUser?.branch_name || 'الإدارة المركزية';

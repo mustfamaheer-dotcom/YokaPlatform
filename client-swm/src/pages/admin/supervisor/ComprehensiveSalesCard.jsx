@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Card,
   Row,
@@ -57,16 +57,60 @@ const PAYMENT_COLORS = {
   transfer: '#8b5cf6'
 };
 
+const SELLER_COLUMNS = [
+  {
+    title: 'اسم البائع',
+    dataIndex: 'salesperson_name',
+    key: 'salesperson_name',
+    render: (val) => (
+      <span style={{ fontWeight: 700, color: '#1e293b' }}>
+        {val || 'غير محدد (كاشير عام)'}
+      </span>
+    )
+  },
+  {
+    title: 'عدد الفواتير',
+    dataIndex: 'invoices_count',
+    key: 'invoices_count',
+    align: 'center',
+    render: (v) => <Tag color="blue">{v || 0} فاتورة</Tag>
+  },
+  {
+    title: 'إجمالي المبيعات المحققة',
+    dataIndex: 'total_sales',
+    key: 'total_sales',
+    align: 'left',
+    render: (v) => (
+      <strong style={{ color: '#059669', fontSize: 13 }}>
+        {(v || 0).toLocaleString()} ج.م
+      </strong>
+    )
+  },
+  {
+    title: 'متوسط الفاتورة (AOV)',
+    key: 'aov',
+    align: 'left',
+    render: (_, r) => {
+      const count = parseInt(r.invoices_count || 1, 10);
+      const sales = parseFloat(r.total_sales || 0);
+      const aov = count > 0 ? (sales / count) : 0;
+      return <span style={{ color: '#475569' }}>{aov.toFixed(1)} ج.م</span>;
+    }
+  }
+];
+
+const sellerRowKey = (r) => r.salesperson_id || r.salesperson_name;
+
 export default function ComprehensiveSalesCard({ branchId }) {
   const [loading, setLoading] = useState(false);
   const [period, setPeriod] = useState('month'); // 'today' | 'week' | 'month' | 'custom'
   const [dateRange, setDateRange] = useState([dayjs().startOf('month'), dayjs()]);
   const [salesData, setSalesData] = useState(null);
 
-  const fetchSalesDashboard = async () => {
+  const fetchSalesDashboard = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
-      let params = { branch_id: branchId };
+      const params = { branch_id: branchId };
       if (period === 'custom' && dateRange && dateRange[0] && dateRange[1]) {
         params.startDate = dateRange[0].format('YYYY-MM-DD');
         params.endDate = dateRange[1].format('YYYY-MM-DD');
@@ -74,7 +118,10 @@ export default function ComprehensiveSalesCard({ branchId }) {
         params.period = period;
       }
 
-      const res = await api.get('/api/swm/analytics/sales-dashboard', { params });
+      const res = await api.get('/api/swm/analytics/sales-dashboard', {
+        params,
+        ...(forceRefresh ? { forceRefresh: true } : {})
+      });
       if (res.data.success) {
         setSalesData(res.data.data);
       }
@@ -83,13 +130,13 @@ export default function ComprehensiveSalesCard({ branchId }) {
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchSalesDashboard();
   }, [branchId, period, dateRange]);
 
-  const handlePresetChange = (presetKey) => {
+  useEffect(() => {
+    fetchSalesDashboard(false);
+  }, [fetchSalesDashboard]);
+
+  const handlePresetChange = useCallback((presetKey) => {
     setPeriod(presetKey);
     if (presetKey === 'today') {
       setDateRange([dayjs(), dayjs()]);
@@ -98,14 +145,14 @@ export default function ComprehensiveSalesCard({ branchId }) {
     } else if (presetKey === 'month') {
       setDateRange([dayjs().startOf('month'), dayjs()]);
     }
-  };
+  }, []);
 
-  const handleCustomRangeChange = (dates) => {
+  const handleCustomRangeChange = useCallback((dates) => {
     if (dates && dates[0] && dates[1]) {
       setDateRange(dates);
       setPeriod('custom');
     }
-  };
+  }, []);
 
   // Metrics extracted
   const metrics = salesData?.sales_metrics || {};
@@ -116,11 +163,11 @@ export default function ComprehensiveSalesCard({ branchId }) {
   const topSellers = salesData?.graphical_analytics?.customer_analytics?.top_sellers || [];
 
   // Pie chart data for payment methods
-  const paymentPieData = [
+  const paymentPieData = useMemo(() => [
     { name: 'نقدية (Cash)', value: financials.net_cash || 0, color: PAYMENT_COLORS.cash },
     { name: 'فيزا (Visa)', value: financials.net_visa || 0, color: PAYMENT_COLORS.visa },
     { name: 'تحويل بنكي (Transfer)', value: financials.net_transfer || 0, color: PAYMENT_COLORS.transfer }
-  ].filter(p => p.value > 0);
+  ].filter((p) => p.value > 0), [financials.net_cash, financials.net_visa, financials.net_transfer]);
 
   return (
     <Card
@@ -218,7 +265,7 @@ export default function ComprehensiveSalesCard({ branchId }) {
           <Button
             size="small"
             icon={<Filter size={13} />}
-            onClick={fetchSalesDashboard}
+            onClick={() => fetchSalesDashboard(true)}
             loading={loading}
             style={{ borderRadius: 6 }}
           >
@@ -505,49 +552,9 @@ export default function ComprehensiveSalesCard({ branchId }) {
           <Table
             size="small"
             dataSource={topSellers}
-            rowKey={(r) => r.salesperson_id || r.salesperson_name}
-            pagination={false}
-            columns={[
-              {
-                title: 'اسم البائع',
-                dataIndex: 'salesperson_name',
-                key: 'salesperson_name',
-                render: (val) => (
-                  <span style={{ fontWeight: 700, color: '#1e293b' }}>
-                    {val || 'غير محدد (كاشير عام)'}
-                  </span>
-                )
-              },
-              {
-                title: 'عدد الفواتير',
-                dataIndex: 'invoices_count',
-                key: 'invoices_count',
-                align: 'center',
-                render: (v) => <Tag color="blue">{v || 0} فاتورة</Tag>
-              },
-              {
-                title: 'إجمالي المبيعات المحققة',
-                dataIndex: 'total_sales',
-                key: 'total_sales',
-                align: 'left',
-                render: (v) => (
-                  <strong style={{ color: '#059669', fontSize: 13 }}>
-                    {(v || 0).toLocaleString()} ج.م
-                  </strong>
-                )
-              },
-              {
-                title: 'متوسط الفاتورة (AOV)',
-                key: 'aov',
-                align: 'left',
-                render: (_, r) => {
-                  const count = parseInt(r.invoices_count || 1, 10);
-                  const sales = parseFloat(r.total_sales || 0);
-                  const aov = count > 0 ? (sales / count) : 0;
-                  return <span style={{ color: '#475569' }}>{aov.toFixed(1)} ج.م</span>;
-                }
-              }
-            ]}
+            rowKey={sellerRowKey}
+            pagination={topSellers.length > 15 ? { pageSize: 10 } : false}
+            columns={SELLER_COLUMNS}
           />
         </div>
       </Spin>

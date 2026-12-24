@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Row, Col, Card, Select, Slider, Input, Button, Pagination, Spin, Skeleton, Empty, Typography, Space, Tag, Drawer, Grid } from 'antd';
 import { FilterOutlined, SearchOutlined, CloseCircleOutlined } from '@ant-design/icons';
@@ -38,10 +38,22 @@ export default function Catalog({ onAddToCart }) {
   const debouncedPriceRange = useDebounce(priceRange, 250);
 
   const isInitialMount = useRef(true);
+  const requestIdRef = useRef(0);
+
+  const fetchCategories = useCallback(async () => {
+    try {
+      const res = await api.get('/api/ecp/catalog/categories');
+      if (res.data.success) {
+        setCategories(res.data.data);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }, []);
 
   useEffect(() => {
     fetchCategories();
-  }, []);
+  }, [fetchCategories]);
 
   // Sync state when URL params change externally
   useEffect(() => {
@@ -51,15 +63,58 @@ export default function Catalog({ onAddToCart }) {
     const so = searchParams.get('sort') || 'newest';
     const focus = searchParams.get('focus') || '';
 
-    setSearch(s);
-    setBrand(b);
-    setCategoryId(c);
-    setSort(so);
+    setSearch((prev) => (prev === s ? prev : s));
+    setBrand((prev) => (prev === b ? prev : b));
+    setCategoryId((prev) => (prev === c ? prev : c));
+    setSort((prev) => (prev === so ? prev : so));
 
     if (focus === 'search') {
       setFilterDrawerVisible(true);
     }
   }, [searchParams]);
+
+  const fetchProducts = useCallback(async (page = 1, currentFilters = {}) => {
+    const reqId = ++requestIdRef.current;
+    setLoading(true);
+    try {
+      const activeSearch = currentFilters.search !== undefined ? currentFilters.search : debouncedSearch;
+      const activeCategory = currentFilters.category_id !== undefined ? currentFilters.category_id : categoryId;
+      const activeBrand = currentFilters.brand !== undefined ? currentFilters.brand : debouncedBrand;
+      const activePrice = currentFilters.priceRange || debouncedPriceRange;
+      const activeColor = currentFilters.color !== undefined ? currentFilters.color : color;
+      const activeSize = currentFilters.size !== undefined ? currentFilters.size : size;
+      const activeSort = currentFilters.sort || sort;
+
+      const params = {
+        page,
+        limit: 12,
+        search: activeSearch || undefined,
+        category_id: activeCategory || undefined,
+        brand: activeBrand || undefined,
+        min_price: activePrice[0] > 0 ? activePrice[0] : undefined,
+        max_price: activePrice[1] < 5000 ? activePrice[1] : undefined,
+        color: activeColor || undefined,
+        size: activeSize || undefined,
+        sort: activeSort
+      };
+
+      const res = await api.get('/api/ecp/catalog', { params });
+      if (reqId !== requestIdRef.current) return; // Ignore stale out-of-order responses
+      if (res.data.success) {
+        const inStock = (res.data.data || []).filter((p) => (parseInt(p.total_stock, 10) || 0) > 0);
+        setProducts(inStock);
+        setMeta(res.data.meta);
+      }
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        console.error('Catalog fetch error:', err);
+      }
+    } finally {
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [debouncedSearch, categoryId, debouncedBrand, debouncedPriceRange, color, size, sort]);
 
   // Real-time automatic instant query trigger whenever any filter changes
   useEffect(() => {
@@ -97,57 +152,10 @@ export default function Catalog({ onAddToCart }) {
       priceRange: debouncedPriceRange,
       sort
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedSearch, debouncedBrand, categoryId, debouncedPriceRange, color, size, sort]);
 
-  const fetchCategories = async () => {
-    try {
-      const res = await api.get('/api/ecp/catalog/categories');
-      if (res.data.success) {
-        setCategories(res.data.data);
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const fetchProducts = async (page = 1, currentFilters = {}) => {
-    setLoading(true);
-    try {
-      const activeSearch = currentFilters.search !== undefined ? currentFilters.search : debouncedSearch;
-      const activeCategory = currentFilters.category_id !== undefined ? currentFilters.category_id : categoryId;
-      const activeBrand = currentFilters.brand !== undefined ? currentFilters.brand : debouncedBrand;
-      const activePrice = currentFilters.priceRange || debouncedPriceRange;
-      const activeColor = currentFilters.color !== undefined ? currentFilters.color : color;
-      const activeSize = currentFilters.size !== undefined ? currentFilters.size : size;
-      const activeSort = currentFilters.sort || sort;
-
-      const params = {
-        page,
-        limit: 12,
-        search: activeSearch || undefined,
-        category_id: activeCategory || undefined,
-        brand: activeBrand || undefined,
-        min_price: activePrice[0] > 0 ? activePrice[0] : undefined,
-        max_price: activePrice[1] < 5000 ? activePrice[1] : undefined,
-        color: activeColor || undefined,
-        size: activeSize || undefined,
-        sort: activeSort
-      };
-
-      const res = await api.get('/api/ecp/catalog', { params });
-      if (res.data.success) {
-        const inStock = (res.data.data || []).filter(p => (parseInt(p.total_stock, 10) || 0) > 0);
-        setProducts(inStock);
-        setMeta(res.data.meta);
-      }
-    } catch (err) {
-      console.error('Catalog fetch error:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleApplyFilters = () => {
+  const handleApplyFilters = useCallback(() => {
     fetchProducts(1, {
       search,
       brand,
@@ -158,9 +166,9 @@ export default function Catalog({ onAddToCart }) {
       sort
     });
     setFilterDrawerVisible(false);
-  };
+  }, [fetchProducts, search, brand, categoryId, color, size, priceRange, sort]);
 
-  const handleResetFilters = () => {
+  const handleResetFilters = useCallback(() => {
     setSearch('');
     setCategoryId('');
     setBrand('');
@@ -170,7 +178,7 @@ export default function Catalog({ onAddToCart }) {
     setSort('newest');
     setSearchParams({}, { replace: true });
     setFilterDrawerVisible(false);
-  };
+  }, [setSearchParams]);
 
   const renderFilterContent = () => (
     <>
@@ -280,17 +288,20 @@ export default function Catalog({ onAddToCart }) {
     </>
   );
 
-  const currentCategory = categories.find((c) => String(c.id) === String(categoryId));
+  const currentCategory = useMemo(
+    () => categories.find((c) => String(c.id) === String(categoryId)),
+    [categories, categoryId]
+  );
   const hasPriceFilter = priceRange[0] > 0 || priceRange[1] < 5000;
-  const activeFilters = [
+  const activeFilters = useMemo(() => [
     search ? { key: 'search', label: `بحث: ${search}`, onClear: () => setSearch('') } : null,
     categoryId ? { key: 'category', label: `القسم: ${currentCategory?.category_name || categoryId}`, onClear: () => setCategoryId('') } : null,
     brand ? { key: 'brand', label: `ماركة: ${brand}`, onClear: () => setBrand('') } : null,
     size ? { key: 'size', label: `مقاس: ${size}`, onClear: () => setSize('') } : null,
     hasPriceFilter ? { key: 'price', label: `السعر: ${priceRange[0]} - ${priceRange[1]} ج.م`, onClear: () => setPriceRange([0, 5000]) } : null,
-  ].filter(Boolean);
+  ].filter(Boolean), [search, categoryId, currentCategory, brand, size, hasPriceFilter, priceRange]);
 
-  const activeCategory = categories.find((c) => String(c.id) === String(categoryId));
+  const activeCategory = currentCategory;
   let catalogTitle = 'الكتالوج وجميع المنتجات';
   if (search) {
     catalogTitle = `نتائج البحث عن "${search}" في الكتالوج`;
@@ -304,13 +315,13 @@ export default function Catalog({ onAddToCart }) {
     ? `اكتشف أرقى موديلات ${activeCategory.category_name} متوفرة للطلب أونلاين بأسعار مميزة وخامات عالية الجودة مع شحن سريع ومعاينة قبل الاستلام من يوكا ستور مصر.`
     : `تسوق أونلاين من كتالوج يوكا ستور مصر — أحدث صيحات الموضة والملابس بجودة استثنائية وشحن سريع لجميع المحافظات والدفع عند الاستلام.`;
 
-  const catalogSchema = {
+  const catalogSchema = useMemo(() => ({
     '@context': 'https://schema.org',
     '@type': 'CollectionPage',
     'name': `${catalogTitle} | يوكا ستور مصر`,
     'description': catalogDesc,
     'url': typeof window !== 'undefined' ? window.location.href : 'https://yokastore.runasp.net/catalog'
-  };
+  }), [catalogTitle, catalogDesc]);
 
   return (
     <div className="fade-in">

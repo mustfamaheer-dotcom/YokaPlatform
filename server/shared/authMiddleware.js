@@ -171,24 +171,22 @@ function requireWarehousePermission(permKey) {
       return next();
     }
 
-    // Role is warehouse_manager -> check permissions (cached in Redis/memory)
+    // Role is warehouse_manager -> check permissions (stampede-safe cached in Redis/memory)
     try {
       const redis = require('./redis');
       const cacheKey = `wm:perms:${req.user.id}`;
-      let perms = null;
-      const cached = await redis.get(cacheKey);
-      if (cached) {
-        perms = JSON.parse(cached);
-      } else {
+      let perms = await redis.getOrSet(cacheKey, 300, async () => {
         const { query } = require('./db');
         const rows = await query(
           `SELECT * FROM warehouse_manager_permissions WHERE user_id = $1 LIMIT 1`,
           [req.user.id]
         );
-        perms = rows[0] || null;
-        if (perms) {
-          await redis.setex(cacheKey, 300, JSON.stringify(perms));
-        }
+        return rows[0] || { __missing: true };
+      });
+      if (perms && perms.__missing) {
+        // Short negative cache prevents repeated DB hits for missing permission rows
+        await redis.setex(cacheKey, 30, JSON.stringify({ __missing: true }));
+        perms = null;
       }
 
       const column = permKey.startsWith('perm_') ? permKey : `perm_${permKey}`;

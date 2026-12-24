@@ -15,24 +15,21 @@ router.use(requireWarehousePermission('branches'));
  */
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const cached = await redis.get(BRANCHES_CACHE_KEY);
-    if (cached) {
-      return res.json({ success: true, data: JSON.parse(cached) });
-    }
-    const branches = await query(
-      `SELECT b.id, b.branch_code, b.branch_name, b.branch_type,
-              b.login_username, b.login_password_plain,
-              b.address, b.city, b.phone, b.google_maps_url, b.show_in_store, b.display_order,
-              b.working_hours, b.supervisor_id, b.status, b.created_at, b.updated_at,
-              u.full_name AS supervisor_name,
-              COUNT(DISTINCT u2.id) AS staff_count
-       FROM branches b
-       LEFT JOIN users u ON u.id = b.supervisor_id
-       LEFT JOIN users u2 ON u2.branch_id = b.id
-       GROUP BY b.id, u.full_name
-       ORDER BY b.display_order ASC, b.id ASC`
-    );
-    await redis.setex(BRANCHES_CACHE_KEY, 300, JSON.stringify(branches));
+    const branches = await redis.getOrSet(BRANCHES_CACHE_KEY, 300, async () => {
+      return query(
+        `SELECT b.id, b.branch_code, b.branch_name, b.branch_type,
+                b.login_username, b.login_password_plain,
+                b.address, b.city, b.phone, b.google_maps_url, b.show_in_store, b.display_order,
+                b.working_hours, b.supervisor_id, b.status, b.created_at, b.updated_at,
+                u.full_name AS supervisor_name,
+                COUNT(DISTINCT u2.id) AS staff_count
+         FROM branches b
+         LEFT JOIN users u ON u.id = b.supervisor_id
+         LEFT JOIN users u2 ON u2.branch_id = b.id
+         GROUP BY b.id, u.full_name
+         ORDER BY b.display_order ASC, b.id ASC`
+      );
+    });
     return res.json({ success: true, data: branches });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -146,18 +143,18 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin']), async (req,
     const branchUserClean = (login_username || username || '').trim();
     const branchPasswordClean = (password || '').trim();
 
-    // Check branch_code uniqueness
-    const existingCode = await query(`SELECT id FROM branches WHERE branch_code = $1`, [branchCodeClean]);
+    // Check branch_code and login_username uniqueness in parallel
+    const [existingCode, existingUser] = await Promise.all([
+      query(`SELECT id FROM branches WHERE branch_code = $1`, [branchCodeClean]),
+      branchUserClean
+        ? query(`SELECT id FROM branches WHERE login_username = $1`, [branchUserClean])
+        : Promise.resolve([])
+    ]);
     if (existingCode.length) {
       return res.status(409).json({ success: false, message: 'كود الفرع مستخدم بالفعل' });
     }
-
-    // Check login_username uniqueness if provided
-    if (branchUserClean) {
-      const existingUser = await query(`SELECT id FROM branches WHERE login_username = $1`, [branchUserClean]);
-      if (existingUser.length) {
-        return res.status(409).json({ success: false, message: 'اسم مستخدم الفرع مستخدم بالفعل لفرع آخر' });
-      }
+    if (existingUser.length) {
+      return res.status(409).json({ success: false, message: 'اسم مستخدم الفرع مستخدم بالفعل لفرع آخر' });
     }
 
     let passwordHash = null;
@@ -196,22 +193,21 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin']), async (req,
     const effectiveBranchType = branch_type || 'retail_branch';
     if (effectiveBranchType === 'retail_branch') {
       try {
-        // 1. Create a main cash register for the new branch
         const registerCode = `REG-${branchCodeClean}-01`;
-        await query(
-          `INSERT INTO cash_registers (register_code, branch_id, register_name, is_main, current_balance, opening_balance, status, created_at, updated_at)
-           VALUES ($1, $2, $3, true, 0, 0, 'open', NOW(), NOW())
-           ON CONFLICT DO NOTHING`,
-          [registerCode, newBranch.id, `درج نقدية ${branch_name.trim()}`]
-        );
-
-        // 2. Create a branch safe with zero balances
-        await query(
-          `INSERT INTO branch_safes (branch_id, safe_name, cash_balance, visa_balance, transfer_balance)
-           VALUES ($1, $2, 0, 0, 0)
-           ON CONFLICT DO NOTHING`,
-          [newBranch.id, `خزينة ${branch_name.trim()}`]
-        );
+        await Promise.all([
+          query(
+            `INSERT INTO cash_registers (register_code, branch_id, register_name, is_main, current_balance, opening_balance, status, created_at, updated_at)
+             VALUES ($1, $2, $3, true, 0, 0, 'open', NOW(), NOW())
+             ON CONFLICT DO NOTHING`,
+            [registerCode, newBranch.id, `درج نقدية ${branch_name.trim()}`]
+          ),
+          query(
+            `INSERT INTO branch_safes (branch_id, safe_name, cash_balance, visa_balance, transfer_balance)
+             VALUES ($1, $2, 0, 0, 0)
+             ON CONFLICT DO NOTHING`,
+            [newBranch.id, `خزينة ${branch_name.trim()}`]
+          )
+        ]);
       } catch (provisionErr) {
         console.error(`[Branch Creation] Auto-provision warning for branch #${newBranch.id}:`, provisionErr.message);
         // Non-blocking: branch is created even if provisioning partially fails
@@ -231,6 +227,7 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin']), async (req,
     });
 
     await redis.del(BRANCHES_CACHE_KEY);
+    await redis.delByPrefix('ecp:cache:branches');
     return res.status(201).json({ success: true, data: newBranch, message: 'تم إنشاء الفرع وبيانات تسجيل الدخول بنجاح' });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -337,6 +334,7 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin']), async (re
     });
 
     await redis.del(BRANCHES_CACHE_KEY);
+    await redis.delByPrefix('ecp:cache:branches');
     return res.json({ success: true, message: 'تم تحديث بيانات الفرع وبيانات تسجيل الدخول بنجاح' });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

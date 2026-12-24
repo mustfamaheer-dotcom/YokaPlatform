@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Building2, Banknote, CreditCard, Smartphone } from 'lucide-react';
 import {
   Card,
@@ -45,10 +45,10 @@ const { Title, Text } = Typography;
 const { Option } = Select;
 
 export default function DailyShift({ currentUser: propCurrentUser }) {
-  const storedUser = (() => {
+  const currentUser = useMemo(() => {
+    if (propCurrentUser) return propCurrentUser;
     try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch (e) { return {}; }
-  })();
-  const currentUser = propCurrentUser || storedUser;
+  }, [propCurrentUser]);
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState(null);
   const [staff, setStaff] = useState([]);
@@ -185,7 +185,7 @@ export default function DailyShift({ currentUser: propCurrentUser }) {
   });
 
   // Detailed Transactions Table Columns
-  const transactionColumns = [
+  const transactionColumns = useMemo(() => [
     {
       title: 'نوع الحركة',
       dataIndex: 'type',
@@ -348,7 +348,7 @@ export default function DailyShift({ currentUser: propCurrentUser }) {
         );
       }
     }
-  ];
+  ], []);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

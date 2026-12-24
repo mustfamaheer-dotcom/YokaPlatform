@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Home as HomeIcon,
@@ -463,6 +463,7 @@ export default function TreasuryAdmin({ currentUser: propUser }) {
     }
   };
 
+  const statusFilterMountedRef = useRef(false);
   useEffect(() => {
     fetchAll();
     fetchWithdrawalReasons();
@@ -471,11 +472,11 @@ export default function TreasuryAdmin({ currentUser: propUser }) {
   }, []);
 
   useEffect(() => {
-    if (typeof fetchTransfers === 'function') {
-      fetchTransfers();
-    } else {
-      fetchAll();
+    if (!statusFilterMountedRef.current) {
+      statusFilterMountedRef.current = true;
+      return;
     }
+    fetchAll();
   }, [statusFilter]);
 
   const handleConfirm = async (id) => {

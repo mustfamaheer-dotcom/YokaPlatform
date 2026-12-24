@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { App } from 'antd';
 import {
@@ -29,15 +29,55 @@ const resolveColorHex = (name) => {
   return '#94A3B8';
 };
 
+// Module-level wishlist cache to avoid N synchronous localStorage.getItem + JSON.parse calls per grid render
+let cachedWishlistSet = null;
+const WISHLIST_KEY = 'yoka_wishlist';
+
+const getWishlistSet = () => {
+  if (cachedWishlistSet) return cachedWishlistSet;
+  try {
+    const stored = JSON.parse(localStorage.getItem(WISHLIST_KEY) || '[]');
+    cachedWishlistSet = new Set(Array.isArray(stored) ? stored : []);
+  } catch (e) {
+    cachedWishlistSet = new Set();
+  }
+  return cachedWishlistSet;
+};
+
+const persistWishlistSet = (set) => {
+  cachedWishlistSet = set;
+  try {
+    localStorage.setItem(WISHLIST_KEY, JSON.stringify([...set]));
+  } catch (e) {}
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === WISHLIST_KEY) {
+      cachedWishlistSet = null;
+    }
+  });
+}
+
 function ProductCard({ product, onAddToCart }) {
   const navigate = useNavigate();
   const { message } = App.useApp();
-  const [isWishlisted, setIsWishlisted] = useState(false);
+  const [isWishlisted, setIsWishlisted] = useState(() => getWishlistSet().has(product.id));
   const [addedFlash, setAddedFlash] = useState(false);
-  const [imageLoaded, setImageLoaded] = useState(false);
+  const addedTimerRef = useRef(null);
 
   // Card-level active color state
   const [activeCardColor, setActiveCardColor] = useState(null);
+
+  useEffect(() => {
+    setIsWishlisted(getWishlistSet().has(product.id));
+  }, [product.id]);
+
+  useEffect(() => {
+    return () => {
+      if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
+    };
+  }, []);
 
   const totalStock = parseInt(product.total_stock || 0, 10);
   const isAvailable = totalStock > 0;
@@ -54,52 +94,58 @@ function ProductCard({ product, onAddToCart }) {
     (product.sizes && product.sizes.length > 0) ||
     (product.colors && product.colors.length > 0);
 
-  // Helper to find image for a specific color variant
-  const getColorImage = (colorName) => {
-    if (!colorName || !product.variants || !Array.isArray(product.variants)) return null;
-    const match = product.variants.find((v) => v.color === colorName && v.image_url);
-    return match?.image_url || null;
-  };
+  // Pre-build O(1) color->image Map and unique color list once per product reference
+  const { colorImageMap, secondaryImage, colorList } = useMemo(() => {
+    const map = new Map();
+    const colors = [];
+    const seenColors = new Set();
+    let secondary = null;
+
+    if (Array.isArray(product.variants)) {
+      for (const v of product.variants) {
+        if (v.color && v.image_url && !map.has(v.color)) {
+          map.set(v.color, v.image_url);
+        }
+        if (!secondary && v.image_url && v.image_url !== product.featured_image) {
+          secondary = v.image_url;
+        }
+        if (v.color && !seenColors.has(v.color)) {
+          seenColors.add(v.color);
+          colors.push(v.color);
+        }
+      }
+    }
+
+    return {
+      colorImageMap: map,
+      secondaryImage: secondary,
+      colorList: Array.isArray(product.colors) && product.colors.length > 0 ? product.colors : colors
+    };
+  }, [product.variants, product.featured_image, product.colors]);
 
   // Main card image based on active color selection or default featured image
   const cardMainImage =
-    (activeCardColor && getColorImage(activeCardColor)) ||
+    (activeCardColor && colorImageMap.get(activeCardColor)) ||
     product.featured_image ||
     yokaLogo;
 
-  // Secondary image candidate for hover reveal
-  const secondaryImage =
-    (product.variants && product.variants.find((v) => v.image_url && v.image_url !== product.featured_image)?.image_url) ||
-    null;
-
-  // Wishlist local storage sync
-  useEffect(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('yoka_wishlist') || '[]');
-      setIsWishlisted(stored.includes(product.id));
-    } catch (e) {}
-  }, [product.id]);
-
-  const toggleWishlist = (e) => {
+  const toggleWishlist = useCallback((e) => {
     e.preventDefault();
     e.stopPropagation();
-    try {
-      const stored = JSON.parse(localStorage.getItem('yoka_wishlist') || '[]');
-      let updated;
-      if (stored.includes(product.id)) {
-        updated = stored.filter((id) => id !== product.id);
-        setIsWishlisted(false);
-        message.info('تمت إزالة المنتج من قائمة الرغبات');
-      } else {
-        updated = [...stored, product.id];
-        setIsWishlisted(true);
-        message.success('تمت إضافة المنتج إلى قائمة الرغبات');
-      }
-      localStorage.setItem('yoka_wishlist', JSON.stringify(updated));
-    } catch (e) {}
-  };
+    const next = new Set(getWishlistSet());
+    if (next.has(product.id)) {
+      next.delete(product.id);
+      setIsWishlisted(false);
+      message.info('تمت إزالة المنتج من قائمة الرغبات');
+    } else {
+      next.add(product.id);
+      setIsWishlisted(true);
+      message.success('تمت إضافة المنتج إلى قائمة الرغبات');
+    }
+    persistWishlistSet(next);
+  }, [product.id, message]);
 
-  const handleCardAdd = (e) => {
+  const handleCardAdd = useCallback((e) => {
     e.preventDefault();
     e.stopPropagation();
 
@@ -120,11 +166,9 @@ function ProductCard({ product, onAddToCart }) {
       variant_id: defaultVariant
     });
     setAddedFlash(true);
-    setTimeout(() => setAddedFlash(false), 1800);
-  };
-
-  // Extract unique colors for swatches
-  const colorList = product.colors || (product.variants ? [...new Set(product.variants.map((v) => v.color).filter(Boolean))] : []);
+    if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
+    addedTimerRef.current = setTimeout(() => setAddedFlash(false), 1800);
+  }, [isAvailable, hasOptions, navigate, onAddToCart, product, message]);
 
   return (
     <div className={styles['product-card']}>
@@ -154,7 +198,6 @@ function ProductCard({ product, onAddToCart }) {
             loading="lazy"
             decoding="async"
             className={styles['product-img']}
-            onLoad={() => setImageLoaded(true)}
             onError={(e) => {
               e.target.src = yokaLogo;
             }}
@@ -209,7 +252,7 @@ function ProductCard({ product, onAddToCart }) {
                       setActiveCardColor(c);
                     }}
                     onMouseEnter={() => {
-                      const cImg = getColorImage(c);
+                      const cImg = colorImageMap.get(c);
                       if (cImg) setActiveCardColor(c);
                     }}
                     className={`${styles['color-dot']} ${isSelected ? styles['color-dot-active'] : ''}`}

@@ -36,8 +36,6 @@ router.get('/', requireAuth, async (req, res) => {
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
     const countSql = `SELECT COUNT(s.id) AS total FROM suppliers s ${whereSql}`;
-    const countResult = await query(countSql, params);
-    const total = parseInt(countResult[0]?.total || 0, 10);
 
     const dataSql = `
       SELECT s.*,
@@ -51,7 +49,11 @@ router.get('/', requireAuth, async (req, res) => {
       LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const suppliers = await query(dataSql, params);
+    const [countResult, suppliers] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, params)
+    ]);
+    const total = parseInt(countResult[0]?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -76,19 +78,20 @@ router.get('/', requireAuth, async (req, res) => {
 router.get('/:id', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const [supplier] = await query(`SELECT * FROM suppliers WHERE id = $1`, [id]);
+    const [[supplier], recentInvoices] = await Promise.all([
+      query(`SELECT * FROM suppliers WHERE id = $1`, [id]),
+      query(
+        `SELECT id, invoice_number, invoice_date, final_amount, paid_amount, payment_status, status
+         FROM purchase_invoices
+         WHERE supplier_id = $1
+         ORDER BY invoice_date DESC, id DESC
+         LIMIT 10`,
+        [id]
+      )
+    ]);
     if (!supplier) {
       return res.status(404).json({ success: false, message: 'Supplier not found' });
     }
-
-    const recentInvoices = await query(
-      `SELECT id, invoice_number, invoice_date, final_amount, paid_amount, payment_status, status
-       FROM purchase_invoices
-       WHERE supplier_id = $1
-       ORDER BY invoice_date DESC, id DESC
-       LIMIT 10`,
-      [id]
-    );
 
     return res.json({
       success: true,
@@ -250,38 +253,37 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
 router.get('/:id/ledger', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const [supplier] = await query(`SELECT * FROM suppliers WHERE id = $1`, [id]);
+    const [[supplier], invoices, payments, returns] = await Promise.all([
+      query(`SELECT * FROM suppliers WHERE id = $1`, [id]),
+      query(
+        `SELECT id, invoice_number AS ref, invoice_date AS date, final_amount AS amount,
+                'INVOICE' AS type, notes, payment_method, payment_breakdown, created_at
+         FROM purchase_invoices
+         WHERE supplier_id = $1
+         ORDER BY invoice_date ASC, id ASC`,
+        [id]
+      ),
+      query(
+        `SELECT id, payment_ref AS ref, payment_date AS date, amount, direction,
+                'PAYMENT' AS type, notes, payment_method, payment_breakdown, created_at
+         FROM supplier_payments
+         WHERE supplier_id = $1
+         ORDER BY payment_date ASC, id ASC`,
+        [id]
+      ),
+      query(
+        `SELECT id, return_number AS ref, return_date AS date, total_amount AS amount,
+                'RETURN' AS type, reason AS notes, refund_method AS payment_method,
+                payment_breakdown, created_at
+         FROM purchase_returns
+         WHERE supplier_id = $1
+         ORDER BY return_date ASC, id ASC`,
+        [id]
+      )
+    ]);
     if (!supplier) {
       return res.status(404).json({ success: false, message: 'Supplier not found' });
     }
-
-    const invoices = await query(
-      `SELECT id, invoice_number AS ref, invoice_date AS date, final_amount AS amount,
-              'INVOICE' AS type, notes, payment_method, payment_breakdown, created_at
-       FROM purchase_invoices
-       WHERE supplier_id = $1
-       ORDER BY invoice_date ASC, id ASC`,
-      [id]
-    );
-
-    const payments = await query(
-      `SELECT id, payment_ref AS ref, payment_date AS date, amount, direction,
-              'PAYMENT' AS type, notes, payment_method, payment_breakdown, created_at
-       FROM supplier_payments
-       WHERE supplier_id = $1
-       ORDER BY payment_date ASC, id ASC`,
-      [id]
-    );
-
-    const returns = await query(
-      `SELECT id, return_number AS ref, return_date AS date, total_amount AS amount,
-              'RETURN' AS type, reason AS notes, refund_method AS payment_method,
-              payment_breakdown, created_at
-       FROM purchase_returns
-       WHERE supplier_id = $1
-       ORDER BY return_date ASC, id ASC`,
-      [id]
-    );
 
     // Merge and sort chronologically
     const allEntries = [

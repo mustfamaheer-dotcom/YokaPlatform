@@ -94,7 +94,9 @@ a {
 
 /* Modern Luxury Product Card */
 .product-card {
-  transition: all 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+              box-shadow 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+              border-color 0.35s ease;
   border: 1px solid var(--border-color);
   background: var(--card-bg);
   border-radius: 16px;
@@ -161,7 +163,9 @@ a {
 }
 
 .category-icon-wrapper {
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+              background-color 0.3s ease,
+              color 0.3s ease;
 }
 
 /* Trust & Shopping Highlights Card */
@@ -200,7 +204,7 @@ a {
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
   border: 1px solid #E2E8F0;
   background: #FFFFFF;
   color: #334155;
@@ -323,7 +327,7 @@ a {
   justify-content: center !important;
   gap: 6px !important;
   padding: 0 16px !important;
-  transition: all 0.25s ease !important;
+  transition: transform 0.25s ease, background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease !important;
 }
 
 .hero-btn-primary {
@@ -370,7 +374,7 @@ a {
   border: 1px solid #C8A45C !important;
   font-weight: 700 !important;
   box-shadow: 0 4px 14px rgba(200, 164, 92, 0.32) !important;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease !important;
 }
 .btn-brand-primary:hover {
   background-color: #DFCA95 !important;
@@ -388,7 +392,7 @@ a {
   color: #0F172A !important;
   border: 1.5px solid #C8A45C !important;
   font-weight: 700 !important;
-  transition: all 0.2s ease !important;
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.2s ease !important;
 }
 .btn-brand-secondary:hover {
   background-color: rgba(200, 164, 92, 0.08) !important;
@@ -404,7 +408,7 @@ a {
   border: 1px solid #2563EB !important;
   font-weight: 700 !important;
   box-shadow: 0 4px 14px rgba(37, 99, 235, 0.28) !important;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease !important;
 }
 .btn-cobalt:hover {
   background-color: #1D4ED8 !important;
@@ -431,7 +435,7 @@ a {
   border: 1px solid #059669 !important;
   font-weight: 700 !important;
   box-shadow: 0 4px 14px rgba(5, 150, 105, 0.28) !important;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease !important;
 }
 .btn-emerald:hover {
   background-color: #047857 !important;
@@ -660,17 +664,23 @@ a {
   }
 }
 
-/* Ground shadow contracts & softens when product is at peak elevation */
+/* Ground shadow contracts & softens using GPU-composited transform & opacity only (no per-frame blur repaint) */
 @keyframes hero-shadow-pulse {
   0%, 100% {
     transform: scale(1);
     opacity: 0.95;
-    filter: blur(6px);
   }
   50% {
-    transform: scale(0.82);
-    opacity: 0.55;
-    filter: blur(11px);
+    transform: scale(0.8);
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-3d-bag,
+  .hero-pedestal-shadow,
+  .print-invoice-highlight-btn {
+    animation: none !important;
   }
 }
 
@@ -805,7 +815,7 @@ a {
   padding: 6px 0 0;
   text-decoration: none;
   position: relative;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s ease;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -918,7 +928,7 @@ a {
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease;
   animation: fadeIn 0.3s ease-out;
   white-space: nowrap;
 }
@@ -1028,7 +1038,7 @@ a {
   cursor: pointer !important;
   animation: print-pulse-glow 2.2s infinite ease-in-out !important;
   position: relative !important;
-  transition: all 0.3s ease !important;
+  transition: transform 0.3s ease, background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease, box-shadow 0.3s ease !important;
 }
 
 .print-invoice-highlight-btn:hover {
@@ -1060,7 +1070,7 @@ button:has(svg.lucide-printer),
   color: #DFCA95 !important;
   border: 1.5px solid #C8A45C !important;
   font-weight: 700 !important;
-  transition: all 0.25s ease !important;
+  transition: transform 0.25s ease, background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease !important;
 }
 
 button:has(.anticon-printer):hover,

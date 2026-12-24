@@ -32,6 +32,18 @@ router.use((req, res, next) => {
 /**
  * Safely resolves a numerical branchId from request (handles 'all', string branch ids, or missing branch)
  */
+async function getDefaultMainBranchId() {
+  try {
+    const id = await redis.getOrSet('swm:cache:default-main-branch-id', 300, async () => {
+      const [mainB] = await query(`SELECT id FROM branches WHERE status = 'active' ORDER BY is_main DESC, id ASC LIMIT 1`);
+      return mainB?.id || 1;
+    });
+    return id || 1;
+  } catch (e) {
+    return 1;
+  }
+}
+
 async function resolveBranchId(req) {
   let raw = req.scopedBranchId || req.query?.branch_id || req.body?.branch_id;
   let parsed = parseInt(raw, 10);
@@ -41,11 +53,7 @@ async function resolveBranchId(req) {
   if (req.user && req.user.branchId && !isNaN(parseInt(req.user.branchId, 10))) {
     return parseInt(req.user.branchId, 10);
   }
-  try {
-    const [mainB] = await query(`SELECT id FROM branches WHERE status = 'active' ORDER BY is_main DESC, id ASC LIMIT 1`);
-    if (mainB && mainB.id) return mainB.id;
-  } catch (e) { }
-  return 1;
+  return getDefaultMainBranchId();
 }
 
 /**
@@ -54,12 +62,7 @@ async function resolveBranchId(req) {
 async function getOrCreateBranchRegister(branchId) {
   let numBranchId = parseInt(branchId, 10);
   if (!numBranchId || isNaN(numBranchId) || numBranchId <= 0) {
-    try {
-      const [mainB] = await query(`SELECT id FROM branches WHERE status = 'active' ORDER BY is_main DESC, id ASC LIMIT 1`);
-      numBranchId = mainB ? mainB.id : 1;
-    } catch (e) {
-      numBranchId = 1;
-    }
+    numBranchId = await getDefaultMainBranchId();
   }
 
   let [register] = await query(
@@ -306,19 +309,19 @@ router.get('/shift/current', requireAuth, requireBranchScope, async (req, res) =
     const branchId = await resolveBranchId(req);
     const register = await getOrCreateBranchRegister(branchId);
 
-    // Fetch active shift
-    let [activeShift] = await query(
-      `SELECT * FROM pos_shifts 
-       WHERE branch_id = $1 AND register_id = $2 AND status = 'open' 
-       ORDER BY id DESC LIMIT 1`,
-      [branchId, register.id]
-    );
-
-    // Fetch branch safe
-    let [branchSafe] = await query(
-      `SELECT * FROM branch_safes WHERE branch_id = $1`,
-      [branchId]
-    );
+    // Fetch active shift and branch safe in parallel
+    let [[activeShift], [branchSafe]] = await Promise.all([
+      query(
+        `SELECT * FROM pos_shifts 
+         WHERE branch_id = $1 AND register_id = $2 AND status = 'open' 
+         ORDER BY id DESC LIMIT 1`,
+        [branchId, register.id]
+      ),
+      query(
+        `SELECT * FROM branch_safes WHERE branch_id = $1`,
+        [branchId]
+      )
+    ]);
 
     if (!branchSafe) {
       const [branch] = await query(`SELECT branch_name FROM branches WHERE id = $1`, [branchId]);
@@ -332,27 +335,27 @@ router.get('/shift/current', requireAuth, requireBranchScope, async (req, res) =
 
     const shiftStartTime = activeShift?.opened_at || register.updated_at || new Date(new Date().setHours(0, 0, 0, 0));
 
-    // Live aggregated sales
-    const salesInvoices = await query(
-      `SELECT * FROM swm_sales_invoices 
-       WHERE branch_id = $1 AND status = 'completed'
-         AND (shift_id = $2 OR (shift_id IS NULL AND invoice_date >= $3))`,
-      [branchId, activeShift?.id || 0, shiftStartTime]
-    );
-
-    const returnInvoices = await query(
-      `SELECT * FROM swm_sales_invoices 
-       WHERE branch_id = $1 AND status = 'returned'
-         AND (shift_id = $2 OR (shift_id IS NULL AND invoice_date >= $3))`,
-      [branchId, activeShift?.id || 0, shiftStartTime]
-    );
-
-    const expenses = await query(
-      `SELECT * FROM expenses 
-       WHERE branch_id = $1 AND status = 'approved'
-         AND (shift_id = $2 OR (shift_id IS NULL AND expense_date >= $3))`,
-      [branchId, activeShift?.id || 0, shiftStartTime]
-    );
+    // Live aggregated sales, returns, and expenses in parallel
+    const [salesInvoices, returnInvoices, expenses] = await Promise.all([
+      query(
+        `SELECT * FROM swm_sales_invoices 
+         WHERE branch_id = $1 AND status = 'completed'
+           AND (shift_id = $2 OR (shift_id IS NULL AND invoice_date >= $3))`,
+        [branchId, activeShift?.id || 0, shiftStartTime]
+      ),
+      query(
+        `SELECT * FROM swm_sales_invoices 
+         WHERE branch_id = $1 AND status = 'returned'
+           AND (shift_id = $2 OR (shift_id IS NULL AND invoice_date >= $3))`,
+        [branchId, activeShift?.id || 0, shiftStartTime]
+      ),
+      query(
+        `SELECT * FROM expenses 
+         WHERE branch_id = $1 AND status = 'approved'
+           AND (shift_id = $2 OR (shift_id IS NULL AND expense_date >= $3))`,
+        [branchId, activeShift?.id || 0, shiftStartTime]
+      )
+    ]);
 
     let grossCash = 0, grossVisa = 0, grossTrf = 0, grossTotal = 0;
     for (const inv of salesInvoices) {
@@ -622,51 +625,76 @@ router.get('/search', requireAuth, requireBranchScope, async (req, res) => {
     }
 
     const sql = `
-      SELECT p.id AS product_id,
-             p.product_code,
-             p.barcode AS product_barcode,
-             p.product_name,
-             p.brand,
-             p.category_id,
-             c.category_name,
-             p.selling_price,
-             p.sale_price,
-             p.cost_price,
-             pv.selling_price AS variant_selling_price,
-             pv.cost_price AS variant_cost_price,
-             pv.sale_price AS variant_sale_price,
-             (SELECT pii.selling_price 
-              FROM purchase_invoice_items pii 
-              WHERE pii.variant_id = pv.id AND pii.selling_price > 0 
-              ORDER BY pii.id DESC LIMIT 1) AS variant_purchase_selling_price,
-             (SELECT pii.selling_price 
-              FROM purchase_invoice_items pii 
-              WHERE pii.product_id = p.id AND (pii.variant_id IS NULL OR pv.id IS NULL) AND pii.selling_price > 0 
-              ORDER BY pii.id DESC LIMIT 1) AS base_purchase_selling_price,
-             (SELECT pii.selling_price 
-              FROM purchase_invoice_items pii 
-              WHERE pii.product_id = p.id AND pii.selling_price > 0 
-              ORDER BY pii.id DESC LIMIT 1) AS any_purchase_selling_price,
-             pv.id AS variant_id,
-             pv.variant_sku,
-             pv.barcode AS variant_barcode,
-             COALESCE(pv.color, p.color) AS color,
-             COALESCE(pv.size, p.size) AS size,
-             pv.price_modifier,
-             COALESCE(ib_var.available_qty, ib_base.available_qty, 0) AS available_qty
-      FROM products p
-      LEFT JOIN product_categories c ON c.id = p.category_id
-      LEFT JOIN product_variants pv ON pv.product_id = p.id AND pv.status = 'active'
-      LEFT JOIN inventory_balances ib_var ON ib_var.product_id = p.id
-                                         AND ib_var.variant_id = pv.id
-                                         AND ib_var.branch_id = $1
-      LEFT JOIN inventory_balances ib_base ON ib_base.product_id = p.id
-                                          AND ib_base.variant_id IS NULL
-                                          AND ib_base.branch_id = $1
-      WHERE ${whereClauses.join(' AND ')}
-        AND (pv.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))
-      ORDER BY p.id DESC, pv.id ASC
-      LIMIT ${limitNum}
+      WITH matched AS (
+        SELECT p.id AS product_id,
+               p.product_code,
+               p.barcode AS product_barcode,
+               p.product_name,
+               p.brand,
+               p.category_id,
+               c.category_name,
+               p.selling_price,
+               p.sale_price,
+               p.cost_price,
+               pv.selling_price AS variant_selling_price,
+               pv.cost_price AS variant_cost_price,
+               pv.sale_price AS variant_sale_price,
+               pv.id AS variant_id,
+               pv.variant_sku,
+               pv.barcode AS variant_barcode,
+               COALESCE(pv.color, p.color) AS color,
+               COALESCE(pv.size, p.size) AS size,
+               pv.price_modifier,
+               COALESCE(ib_var.available_qty, ib_base.available_qty, 0) AS available_qty
+        FROM products p
+        LEFT JOIN product_categories c ON c.id = p.category_id
+        LEFT JOIN product_variants pv ON pv.product_id = p.id AND pv.status = 'active'
+        LEFT JOIN inventory_balances ib_var ON ib_var.product_id = p.id
+                                           AND ib_var.variant_id = pv.id
+                                           AND ib_var.branch_id = $1
+        LEFT JOIN inventory_balances ib_base ON ib_base.product_id = p.id
+                                            AND ib_base.variant_id IS NULL
+                                            AND ib_base.branch_id = $1
+        WHERE ${whereClauses.join(' AND ')}
+          AND (pv.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))
+        ORDER BY p.id DESC, pv.id ASC
+        LIMIT ${limitNum}
+      )
+      SELECT m.*,
+             vpp.selling_price AS variant_purchase_selling_price,
+             bpp.selling_price AS base_purchase_selling_price,
+             app.selling_price AS any_purchase_selling_price
+      FROM matched m
+      LEFT JOIN LATERAL (
+        SELECT pii.selling_price
+        FROM purchase_invoice_items pii
+        WHERE (m.variant_selling_price IS NULL OR m.variant_selling_price <= 0)
+          AND m.variant_id IS NOT NULL
+          AND pii.variant_id = m.variant_id
+          AND pii.selling_price > 0
+        ORDER BY pii.id DESC LIMIT 1
+      ) vpp ON true
+      LEFT JOIN LATERAL (
+        SELECT pii.selling_price
+        FROM purchase_invoice_items pii
+        WHERE (m.variant_selling_price IS NULL OR m.variant_selling_price <= 0)
+          AND vpp.selling_price IS NULL
+          AND pii.product_id = m.product_id
+          AND (pii.variant_id IS NULL OR m.variant_id IS NULL)
+          AND pii.selling_price > 0
+        ORDER BY pii.id DESC LIMIT 1
+      ) bpp ON true
+      LEFT JOIN LATERAL (
+        SELECT pii.selling_price
+        FROM purchase_invoice_items pii
+        WHERE (m.variant_selling_price IS NULL OR m.variant_selling_price <= 0)
+          AND vpp.selling_price IS NULL
+          AND bpp.selling_price IS NULL
+          AND pii.product_id = m.product_id
+          AND pii.selling_price > 0
+        ORDER BY pii.id DESC LIMIT 1
+      ) app ON true
+      ORDER BY m.product_id DESC, m.variant_id ASC
     `;
 
     const results = await query(sql, params);
@@ -751,15 +779,17 @@ router.post('/sale', requireAuth, requireBranchScope, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Sale items are required' });
     }
 
-    // Resolve customer ID if phone matches registered customer
-    let effectiveCustomerId = customer_id ? parseInt(customer_id, 10) : null;
-    if (!effectiveCustomerId && customer_phone && customer_phone.trim()) {
-      const [custMatch] = await query(`SELECT id FROM customers WHERE phone = $1 LIMIT 1`, [customer_phone.trim()]);
-      if (custMatch) effectiveCustomerId = custMatch.id;
-    }
+    // Run pre-transaction lookups in parallel (customer lookup, cash register, invoice count)
+    const needCustLookup = !customer_id && customer_phone && customer_phone.trim();
+    const [custRows, register, [{ count }]] = await Promise.all([
+      needCustLookup
+        ? query(`SELECT id FROM customers WHERE phone = $1 LIMIT 1`, [customer_phone.trim()])
+        : Promise.resolve([]),
+      getOrCreateBranchRegister(branchId),
+      query(`SELECT COUNT(id) AS count FROM swm_sales_invoices`)
+    ]);
+    let effectiveCustomerId = customer_id ? parseInt(customer_id, 10) : (custRows[0]?.id || null);
 
-    // Check cash register if cash is part of the sale
-    const register = await getOrCreateBranchRegister(branchId);
     let cashPortion = 0;
     if (payment_method === 'cash') {
       cashPortion = null; // full amount
@@ -787,13 +817,26 @@ router.post('/sale', requireAuth, requireBranchScope, async (req, res) => {
 
     // Generate unique invoice number: INV-YYMM-XXXXX
     const yymm = new Date().toISOString().slice(2, 7).replace('-', '');
-    const [{ count }] = await query(`SELECT COUNT(id) AS count FROM swm_sales_invoices`);
     const invNumber = `INV-${yymm}-${String(parseInt(count, 10) + 1).padStart(5, '0')}`;
 
     // Execute atomic sale transaction
     const saleResult = await transaction(async (client) => {
       let subtotal = 0;
       const preparedItems = [];
+
+      // Batch-fetch product info & variant costs ONCE before the lock loop (eliminates N+1 inside transaction)
+      const uniqueProductIds = [...new Set(items.map((it) => parseInt(it.product_id, 10)).filter(Boolean))];
+      const uniqueVariantIds = [...new Set(items.map((it) => (it.variant_id ? parseInt(it.variant_id, 10) : null)).filter(Boolean))];
+      const [prodMetaRes, varCostMetaRes] = await Promise.all([
+        uniqueProductIds.length > 0
+          ? client.query(`SELECT id, product_code, product_name, cost_price FROM products WHERE id = ANY($1::int[])`, [uniqueProductIds])
+          : Promise.resolve({ rows: [] }),
+        uniqueVariantIds.length > 0
+          ? client.query(`SELECT id, cost_price FROM product_variants WHERE id = ANY($1::int[])`, [uniqueVariantIds])
+          : Promise.resolve({ rows: [] })
+      ]);
+      const prodMetaMap = new Map((prodMetaRes.rows || []).map((p) => [p.id, p]));
+      const varCostMetaMap = new Map((varCostMetaRes.rows || []).map((v) => [v.id, v.cost_price]));
 
       // 1. Lock and validate stock for each item using FOR UPDATE
       for (const item of items) {
@@ -843,22 +886,10 @@ router.post('/sale', requireAuth, requireBranchScope, async (req, res) => {
           );
         }
 
-        // Fetch fresh product info for cost_price and names
-        const [prod] = (await client.query(
-          `SELECT id, product_code, product_name, cost_price FROM products WHERE id = $1`,
-          [item.product_id]
-        )).rows;
-
-        let variantCost = null;
-        if (item.variant_id) {
-          const varCostRes = await client.query(
-            `SELECT cost_price FROM product_variants WHERE id = $1`,
-            [item.variant_id]
-          );
-          if (varCostRes.rows.length > 0 && varCostRes.rows[0].cost_price !== null) {
-            variantCost = parseFloat(varCostRes.rows[0].cost_price);
-          }
-        }
+        // Lookup product info and variant cost from batch-fetched Maps
+        const prod = prodMetaMap.get(parseInt(item.product_id, 10));
+        const rawVarCost = item.variant_id ? varCostMetaMap.get(parseInt(item.variant_id, 10)) : null;
+        const variantCost = rawVarCost !== null && rawVarCost !== undefined ? parseFloat(rawVarCost) : null;
 
         const unitPrice = parseFloat(item.unit_price);
         const discPct = parseFloat(item.discount_pct || 0);
@@ -1607,28 +1638,22 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
  */
 router.get('/settings', requireAuth, requireBranchScope, async (req, res) => {
   try {
-    const cacheKey = 'swm:cache:pos-settings';
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      return res.json({ success: true, data: JSON.parse(cached) });
-    }
-
-    const rows = await query(
-      `SELECT key, value FROM store_settings WHERE key LIKE 'pos_%'`
-    );
-    const settingsMap = {};
-    (rows.rows || rows).forEach(r => {
-      settingsMap[r.key] = r.value;
+    const data = await redis.getOrSet('swm:cache:pos-settings', 600, async () => {
+      const rows = await query(
+        `SELECT key, value FROM store_settings WHERE key LIKE 'pos_%'`
+      );
+      const settingsMap = {};
+      (rows.rows || rows).forEach(r => {
+        settingsMap[r.key] = r.value;
+      });
+      return {
+        require_customer_name: settingsMap['pos_require_customer_name'] === 'true',
+        require_customer_phone: settingsMap['pos_require_customer_phone'] === 'true',
+        allowed_expense_recipients: settingsMap['pos_allowed_expense_recipients']
+          ? JSON.parse(settingsMap['pos_allowed_expense_recipients'])
+          : ['بائعين الفرع', 'مصاريف إدارية وتشغيل', 'مرافق وفواتير', 'نثريات وضيافة', 'نظافة ومهمات', 'أخرى']
+      };
     });
-
-    const data = {
-      require_customer_name: settingsMap['pos_require_customer_name'] === 'true',
-      require_customer_phone: settingsMap['pos_require_customer_phone'] === 'true',
-      allowed_expense_recipients: settingsMap['pos_allowed_expense_recipients']
-        ? JSON.parse(settingsMap['pos_allowed_expense_recipients'])
-        : ['بائعين الفرع', 'مصاريف إدارية وتشغيل', 'مرافق وفواتير', 'نثريات وضيافة', 'نظافة ومهمات', 'أخرى']
-    };
-    await redis.setex(cacheKey, 600, JSON.stringify(data));
 
     return res.json({ success: true, data });
   } catch (err) {
@@ -1666,7 +1691,7 @@ router.put('/settings', requireAuth, requireRole(['super_admin', 'admin', 'super
       );
     }
 
-    await redis.del('swm:cache:pos-settings', 'swm:cache:pos-expense-cats');
+    await redis.del('swm:cache:pos-settings', 'swm:cache:pos-expense-cats', 'swm:cache:store-settings');
     return res.json({ success: true, message: 'تم حفظ إعدادات الـ POS بنجاح' });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -1679,30 +1704,26 @@ router.put('/settings', requireAuth, requireRole(['super_admin', 'admin', 'super
  */
 router.get('/expense-categories', requireAuth, async (req, res) => {
   try {
-    const cacheKey = 'swm:cache:pos-expense-cats';
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      return res.json({ success: true, data: JSON.parse(cached) });
-    }
-
-    const rows = await query(`SELECT value FROM store_settings WHERE key = 'pos_allowed_expense_recipients'`);
-    let categories = [
-      'سلفة موظف / بائع (Employee Advance)',
-      'مصروف عام (General Expense)',
-      'صيانة وتجهيزات (Maintenance)',
-      'فواتير ومرافق (كهرباء / مياه / إنترنت)',
-      'ضيافة ونثريات وبوفيه (Hospitality)',
-      'شحن ونقل بضاعة عاجلة (Shipping)',
-      'نظافة ومهمات',
-      'مصروفات تشغيلية أخرى (Other)'
-    ];
-    if (rows.length > 0 && rows[0].value) {
-      try {
-        const parsed = JSON.parse(rows[0].value);
-        if (Array.isArray(parsed) && parsed.length > 0) categories = parsed;
-      } catch (e) { }
-    }
-    await redis.setex(cacheKey, 600, JSON.stringify(categories));
+    const categories = await redis.getOrSet('swm:cache:pos-expense-cats', 600, async () => {
+      const rows = await query(`SELECT value FROM store_settings WHERE key = 'pos_allowed_expense_recipients'`);
+      let cats = [
+        'سلفة موظف / بائع (Employee Advance)',
+        'مصروف عام (General Expense)',
+        'صيانة وتجهيزات (Maintenance)',
+        'فواتير ومرافق (كهرباء / مياه / إنترنت)',
+        'ضيافة ونثريات وبوفيه (Hospitality)',
+        'شحن ونقل بضاعة عاجلة (Shipping)',
+        'نظافة ومهمات',
+        'مصروفات تشغيلية أخرى (Other)'
+      ];
+      if (rows.length > 0 && rows[0].value) {
+        try {
+          const parsed = JSON.parse(rows[0].value);
+          if (Array.isArray(parsed) && parsed.length > 0) cats = parsed;
+        } catch (e) { }
+      }
+      return cats;
+    });
     return res.json({ success: true, data: categories });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -1749,11 +1770,14 @@ router.post('/expense-categories', requireAuth, requireRole(['super_admin', 'adm
       [JSON.stringify(categories)]
     );
 
-    // Also sync with withdrawal_reasons if table exists
-    await query(
-      `INSERT INTO withdrawal_reasons (title, category) VALUES ($1, 'operational') ON CONFLICT (title) DO NOTHING`,
-      [cleanCat]
-    ).catch(() => { });
+    // Also sync with withdrawal_reasons if table exists & invalidate caches
+    await Promise.all([
+      query(
+        `INSERT INTO withdrawal_reasons (title, category) VALUES ($1, 'operational') ON CONFLICT (title) DO NOTHING`,
+        [cleanCat]
+      ).catch(() => { }),
+      redis.del('swm:cache:pos-expense-cats', 'swm:cache:pos-settings', 'swm:cache:store-settings', 'swm:cache:withdrawal-reasons')
+    ]);
 
     return res.json({ success: true, data: categories, message: `تم إضافة التصنيف "${cleanCat}" بنجاح وتعميمه على كافة الفروع` });
   } catch (err) {
@@ -1784,6 +1808,7 @@ router.delete('/expense-categories', requireAuth, requireRole(['super_admin']), 
       [JSON.stringify(categories)]
     );
 
+    await redis.del('swm:cache:pos-expense-cats', 'swm:cache:pos-settings', 'swm:cache:store-settings');
     return res.json({ success: true, data: categories, message: `تم حذف التصنيف "${category}" من كافة الفروع` });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -1927,20 +1952,6 @@ router.get('/shift/summary', requireAuth, requireBranchScope, async (req, res) =
       invParams.push(parseInt(salesperson_id, 10));
     }
 
-    const allInvoices = await query(
-      `SELECT si.*,
-              u.full_name AS cashier_name,
-              u.username AS cashier_username
-       FROM swm_sales_invoices si
-       LEFT JOIN users u ON u.id = si.salesperson_id
-       WHERE ${invWhere}
-       ORDER BY si.invoice_date DESC`,
-      invParams
-    );
-
-    const salesInvoices = allInvoices.filter(i => i.status === 'completed');
-    const returnInvoices = allInvoices.filter(i => i.status === 'returned');
-
     // Build filter for expenses
     let expWhere = `DATE(e.expense_date) = $1 AND e.status = 'approved'`;
     const expParams = [targetDate];
@@ -1955,16 +1966,35 @@ router.get('/shift/summary', requireAuth, requireBranchScope, async (req, res) =
       expParams.push(parseInt(salesperson_id, 10));
     }
 
-    const expenses = await query(
-      `SELECT e.*,
-              u.full_name AS created_by_name,
-              u.username AS created_by_username
-       FROM expenses e
-       LEFT JOIN users u ON u.id = e.recorded_by
-       WHERE ${expWhere}
-       ORDER BY e.expense_date DESC, e.id DESC`,
-      expParams
-    );
+    // Fetch invoices, expenses, and register in parallel
+    const [allInvoices, expenses, loadedRegister] = await Promise.all([
+      query(
+        `SELECT si.*,
+                u.full_name AS cashier_name,
+                u.username AS cashier_username
+         FROM swm_sales_invoices si
+         LEFT JOIN users u ON u.id = si.salesperson_id
+         WHERE ${invWhere}
+         ORDER BY si.invoice_date DESC`,
+        invParams
+      ),
+      query(
+        `SELECT e.*,
+                u.full_name AS created_by_name,
+                u.username AS created_by_username
+         FROM expenses e
+         LEFT JOIN users u ON u.id = e.recorded_by
+         WHERE ${expWhere}
+         ORDER BY e.expense_date DESC, e.id DESC`,
+        expParams
+      ),
+      (branchId && branchId !== 'all')
+        ? getOrCreateBranchRegister(parseInt(branchId, 10))
+        : Promise.resolve(null)
+    ]);
+
+    const salesInvoices = allInvoices.filter(i => i.status === 'completed');
+    const returnInvoices = allInvoices.filter(i => i.status === 'returned');
 
     // Single Source of Truth: Calculate aggregated sales KPIs for completed POS invoices
     let posSales = 0;
@@ -2067,11 +2097,11 @@ router.get('/shift/summary', requireAuth, requireBranchScope, async (req, res) =
     const netVisa = Math.round((cardSales - cardReturns - netCardExpenses) * 100) / 100;
     const netTransfers = Math.round((transferSales - transferReturns - netTransferExpenses) * 100) / 100;
 
-    // Get register opening & current balance
+    // Get register opening & current balance (already fetched in parallel above)
     let register = { register_code: 'ALL', register_name: 'جميع الفروع', current_balance: 0 };
     let openingBalance = 0;
-    if (branchId && branchId !== 'all') {
-      register = await getOrCreateBranchRegister(parseInt(branchId, 10));
+    if (loadedRegister) {
+      register = loadedRegister;
       openingBalance = Math.round(parseFloat(register.opening_balance || 0) * 100) / 100;
     }
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Card,
   Table,
@@ -337,7 +337,7 @@ export default function Customers({ currentUser }) {
   };
 
   // 8. Table Columns
-  const columns = [
+  const columns = useMemo(() => [
     {
       title: '#',
       dataIndex: 'index',
@@ -466,9 +466,9 @@ export default function Customers({ currentUser }) {
         </Space>
       )
     }
-  ];
+  ], [searchQuery, selectedBranchId]);
 
-  const historyColumns = [
+  const historyColumns = useMemo(() => [
     {
       title: 'التاريخ',
       dataIndex: 'created_at',
@@ -531,9 +531,9 @@ export default function Customers({ currentUser }) {
       width: 130,
       render: (b, row) => b || row.created_by_name || '—'
     }
-  ];
+  ], []);
 
-  const invoiceColumns = [
+  const invoiceColumns = useMemo(() => [
     {
       title: 'رقم الفاتورة',
       dataIndex: 'invoice_number',
@@ -572,7 +572,7 @@ export default function Customers({ currentUser }) {
       width: 130,
       render: (dt) => dt ? dayjs(dt).format('YYYY-MM-DD HH:mm') : '—'
     }
-  ];
+  ], []);
 
   return (
     <div style={{ padding: '4px' }}>

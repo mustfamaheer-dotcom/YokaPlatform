@@ -1,4 +1,4 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Tag, Typography, Spin, Grid } from 'antd';
 import {
@@ -26,8 +26,8 @@ const POS = lazy(() => import('../POS'));
 const ExpensesSelection = lazy(() => import('../ExpensesSelection'));
 const Expenses = lazy(() => import('../Expenses'));
 const DailyShift = lazy(() => import('../DailyShift'));
-import SupervisorUnlockModal from '../../components/SupervisorUnlockModal';
-import ExitBackupModal from '../../components/ExitBackupModal';
+const SupervisorUnlockModal = lazy(() => import('../../components/SupervisorUnlockModal'));
+const ExitBackupModal = lazy(() => import('../../components/ExitBackupModal'));
 import api from '../../api';
 import yokaLogo from '../../assets/yokaStoreTransparent.png';
 
@@ -59,12 +59,13 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
     setActiveUser(currentUser);
   }, [currentUser]);
 
+  const userBranchId = currentUser?.branch_id || currentUser?.branchId;
   useEffect(() => {
+    let isMounted = true;
     const fetchAlertsCount = async () => {
       try {
-        const branchId = currentUser?.branch_id || currentUser?.branchId;
-        const res = await api.get('/api/swm/products/stock-alerts', { params: { branch_id: branchId } });
-        if (res.data.success) {
+        const res = await api.get('/api/swm/products/stock-alerts', { params: { branch_id: userBranchId } });
+        if (isMounted && res.data.success) {
           setStockAlertsCount(res.data.data?.summary?.total_alerts || 0);
         }
       } catch (e) {
@@ -72,7 +73,8 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
       }
     };
     fetchAlertsCount();
-  }, [currentUser]);
+    return () => { isMounted = false; };
+  }, [userBranchId]);
 
   const isSupervisor = Boolean(
     activeUser && (
@@ -92,6 +94,24 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
     }
   };
 
+  // Navigation handlers
+  const handleOpenSaleInvoice = useCallback(() => {
+    setPosMode('sale');
+    setTabExtra({ mode: 'sale' });
+    setSellerTab('terminal');
+  }, []);
+
+  const handleOpenSalesReturn = useCallback(() => {
+    setPosMode('return');
+    setTabExtra({ mode: 'return' });
+    setSellerTab('terminal');
+  }, []);
+
+  const handleNavigateSeller = useCallback((tab, extra = null) => {
+    setSellerTab(tab);
+    setTabExtra(extra);
+  }, []);
+
   // Keyboard shortcut listener: F11 on the home dashboard opens New Sale immediately
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -102,28 +122,10 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sellerTab]);
+  }, [sellerTab, handleOpenSaleInvoice]);
 
-  // Navigation handlers
-  const handleOpenSaleInvoice = () => {
-    setPosMode('sale');
-    setTabExtra({ mode: 'sale' });
-    setSellerTab('terminal');
-  };
-
-  const handleOpenSalesReturn = () => {
-    setPosMode('return');
-    setTabExtra({ mode: 'return' });
-    setSellerTab('terminal');
-  };
-
-  const handleNavigateSeller = (tab, extra = null) => {
-    setSellerTab(tab);
-    setTabExtra(extra);
-  };
-
-  // Standardized 6 Navigation Cards for Cashier Portal
-  const sellerCards = [
+  // Standardized Navigation Cards for Cashier Portal (memoized)
+  const visibleSellerCards = useMemo(() => [
     {
       id: 'sales',
       title: 'المبيعات الفورية (POS)',
@@ -189,10 +191,7 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
       metric: 'نسخ وخروج',
       metricLabel: 'إنهاء الوردية بأمان'
     }
-  ];
-
-  // Seller Operational Navigation Cards (No reports in POS)
-  const visibleSellerCards = sellerCards;
+  ], [handleOpenSaleInvoice, navigate, stockAlertsCount]);
 
   return (
     <div style={{ minHeight: '100vh', backgroundColor: '#f8fafc', direction: 'rtl', display: 'flex', flexDirection: 'column' }}>
@@ -216,7 +215,7 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
           top: 0,
           zIndex: 100,
           boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
-          transition: 'all 0.2s ease'
+          transition: 'height 0.2s ease, padding 0.2s ease'
         }}
       >
         {/* Right side: Store Name & Logo */}
@@ -587,20 +586,28 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
         )}
       </main>
 
-      {/* Supervisor Authentication Modal for In-Place Restriction Override */}
-      <SupervisorUnlockModal
-        open={supervisorModalOpen}
-        onCancel={() => setSupervisorModalOpen(false)}
-        onSuccess={handleSupervisorSuccess}
-        currentUser={activeUser}
-      />
+      {/* Supervisor Authentication Modal (lazy mounted only when opened) */}
+      {supervisorModalOpen && (
+        <Suspense fallback={null}>
+          <SupervisorUnlockModal
+            open={supervisorModalOpen}
+            onCancel={() => setSupervisorModalOpen(false)}
+            onSuccess={handleSupervisorSuccess}
+            currentUser={activeUser}
+          />
+        </Suspense>
+      )}
 
-      {/* Exit & Backup Modal */}
-      <ExitBackupModal
-        open={exitBackupModalOpen}
-        onCancel={() => setExitBackupModalOpen(false)}
-        currentUser={activeUser}
-      />
+      {/* Exit & Backup Modal (lazy mounted only when opened) */}
+      {exitBackupModalOpen && (
+        <Suspense fallback={null}>
+          <ExitBackupModal
+            open={exitBackupModalOpen}
+            onCancel={() => setExitBackupModalOpen(false)}
+            currentUser={activeUser}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

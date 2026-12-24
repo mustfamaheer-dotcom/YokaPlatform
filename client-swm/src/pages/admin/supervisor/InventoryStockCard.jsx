@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Card,
   Row,
@@ -37,6 +37,64 @@ import api from '../../../api';
 
 const { Title, Text } = Typography;
 
+const BALANCE_COLUMNS = [
+  {
+    title: 'كود / باركود',
+    dataIndex: 'barcode',
+    key: 'barcode',
+    render: (v, r) => (
+      <div>
+        <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0369a1' }}>
+          {v || r.product_code}
+        </span>
+        {r.variant_sku && <div style={{ fontSize: 11, color: '#64748b' }}>{r.variant_sku}</div>}
+      </div>
+    )
+  },
+  {
+    title: 'اسم الصنف',
+    dataIndex: 'product_name',
+    key: 'product_name',
+    render: (v, r) => (
+      <div>
+        <strong style={{ color: '#0f172a' }}>{v}</strong>
+        {(r.color || r.size) && (
+          <span style={{ fontSize: 11, color: '#64748b', marginRight: 6 }}>
+            [{r.color} - {r.size}]
+          </span>
+        )}
+      </div>
+    )
+  },
+  {
+    title: 'سعر البيع',
+    dataIndex: 'selling_price',
+    key: 'selling_price',
+    render: (v) => `${parseFloat(v || 0).toLocaleString()} ج.م`
+  },
+  {
+    title: 'الرصيد المتاح بالنظام',
+    dataIndex: 'system_qty',
+    key: 'system_qty',
+    align: 'center',
+    render: (v, r) => {
+      const q = parseInt(v || 0, 10);
+      const min = parseInt(r.reorder_level || 5, 10);
+      if (q <= 0) return <Tag color="error">نافد (0)</Tag>;
+      if (q <= min) return <Tag color="warning">{q} قطعة (منخفض)</Tag>;
+      return <Tag color="success">{q} قطعة</Tag>;
+    }
+  },
+  {
+    title: 'إجمالي القيمة',
+    dataIndex: 'stock_value',
+    key: 'stock_value',
+    render: (v) => `${parseFloat(v || 0).toLocaleString()} ج.م`
+  }
+];
+
+const inventoryRowKey = (r) => r.product_id + '-' + (r.variant_id || 0);
+
 export default function InventoryStockCard({ branchId, currentUser }) {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(false);
@@ -60,12 +118,16 @@ export default function InventoryStockCard({ branchId, currentUser }) {
   const [adjForm] = Form.useForm();
   const [submittingAdj, setSubmittingAdj] = useState(false);
 
+  const sessionsLoadedRef = useRef(false);
+  const adjustmentsLoadedRef = useRef(false);
+
   // Load Inventory Balances
-  const loadBalances = async () => {
+  const loadBalances = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
       const res = await api.get('/api/swm/stock-audit', {
-        params: { branch_id: branchId, search: searchTerm, limit: 100 }
+        params: { branch_id: branchId, search: searchTerm, limit: 100 },
+        ...(forceRefresh ? { forceRefresh: true } : {})
       });
       if (res.data.success && res.data.data) {
         setInventoryItems(res.data.data.items || []);
@@ -76,13 +138,14 @@ export default function InventoryStockCard({ branchId, currentUser }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [branchId, searchTerm]);
 
   // Load Stock Take Sessions
-  const loadCountSessions = async () => {
+  const loadCountSessions = useCallback(async (forceRefresh = false) => {
     try {
       const res = await api.get('/api/swm/stock-audit/counts', {
-        params: { branch_id: branchId }
+        params: { branch_id: branchId },
+        ...(forceRefresh ? { forceRefresh: true } : {})
       });
       if (res.data.success) {
         setCountSessions(res.data.data || []);
@@ -90,13 +153,14 @@ export default function InventoryStockCard({ branchId, currentUser }) {
     } catch (err) {
       console.error('Failed to load count sessions:', err);
     }
-  };
+  }, [branchId]);
 
   // Load Stock Adjustments
-  const loadAdjustments = async () => {
+  const loadAdjustments = useCallback(async (forceRefresh = false) => {
     try {
       const res = await api.get('/api/swm/stock-adjustments', {
-        params: { branch_id: branchId, limit: 20 }
+        params: { branch_id: branchId, limit: 20 },
+        ...(forceRefresh ? { forceRefresh: true } : {})
       });
       if (res.data.success) {
         setAdjustments(res.data.data || []);
@@ -104,18 +168,33 @@ export default function InventoryStockCard({ branchId, currentUser }) {
     } catch (err) {
       console.error('Failed to load adjustments:', err);
     }
-  };
-
-  useEffect(() => {
-    if (branchId) {
-      loadBalances();
-      loadCountSessions();
-      loadAdjustments();
-    }
   }, [branchId]);
 
+  // Reset lazy-tab flags when branch changes and load active balances only on mount
+  useEffect(() => {
+    sessionsLoadedRef.current = false;
+    adjustmentsLoadedRef.current = false;
+    if (branchId) {
+      loadBalances(false);
+    }
+    // Intentionally keyed on branchId so typing in searchTerm does not trigger fetches on every keystroke
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchId]);
+
+  // Lazy-fetch secondary tabs only when opened for the first time
+  useEffect(() => {
+    if (!branchId) return;
+    if (activeTab === 'stock_take' && !sessionsLoadedRef.current) {
+      sessionsLoadedRef.current = true;
+      loadCountSessions(false);
+    } else if (activeTab === 'adjustments' && !adjustmentsLoadedRef.current) {
+      adjustmentsLoadedRef.current = true;
+      loadAdjustments(false);
+    }
+  }, [branchId, activeTab, loadCountSessions, loadAdjustments]);
+
   // Start New Stock Take Session Setup
-  const handleOpenStockTakeModal = () => {
+  const handleOpenStockTakeModal = useCallback(() => {
     // Populate top items for quick count
     const initialList = inventoryItems.slice(0, 30).map((it) => ({
       product_id: it.product_id,
@@ -129,10 +208,10 @@ export default function InventoryStockCard({ branchId, currentUser }) {
     }));
     setStockTakeItems(initialList);
     setIsStockTakeModalOpen(true);
-  };
+  }, [inventoryItems]);
 
   // Update Counted Quantity in Stock Take Session
-  const handleUpdateCountQty = (productId, variantId, qty) => {
+  const handleUpdateCountQty = useCallback((productId, variantId, qty) => {
     setStockTakeItems((prev) =>
       prev.map((item) => {
         if (item.product_id === productId && item.variant_id === variantId) {
@@ -141,10 +220,10 @@ export default function InventoryStockCard({ branchId, currentUser }) {
         return item;
       })
     );
-  };
+  }, []);
 
   // Submit Stock Take Session
-  const handleSubmitStockTake = async () => {
+  const handleSubmitStockTake = useCallback(async () => {
     setSubmittingCount(true);
     try {
       const sessionCode = `STK-B${branchId}-${Date.now().toString().slice(-6)}`;
@@ -158,17 +237,18 @@ export default function InventoryStockCard({ branchId, currentUser }) {
       if (res.data.success) {
         message.success(res.data.message || 'تم حفظ جلسة الجرد بنجاح');
         setIsStockTakeModalOpen(false);
-        loadCountSessions();
+        sessionsLoadedRef.current = true;
+        loadCountSessions(true);
       }
     } catch (err) {
       message.error(err.response?.data?.message || 'فشل في حفظ جلسة الجرد');
     } finally {
       setSubmittingCount(false);
     }
-  };
+  }, [branchId, stockTakeItems, loadCountSessions, message]);
 
   // Convert Stock Take Discrepancies to Approved Adjustment Voucher
-  const handleConvertToAdjustment = async (sessionCode) => {
+  const handleConvertToAdjustment = useCallback(async (sessionCode) => {
     setConvertingSession(sessionCode);
     try {
       const res = await api.post(`/api/swm/stock-audit/counts/${sessionCode}/convert-to-adjustment`, {
@@ -176,30 +256,216 @@ export default function InventoryStockCard({ branchId, currentUser }) {
       });
       if (res.data.success) {
         message.success(res.data.message || 'تم تحويل الجرد إلى سند تسوية معتمد بنجاح');
-        loadBalances();
-        loadCountSessions();
-        loadAdjustments();
+        loadBalances(true);
+        loadCountSessions(true);
+        if (adjustmentsLoadedRef.current) {
+          loadAdjustments(true);
+        }
       }
     } catch (err) {
       message.error(err.response?.data?.message || 'فشل في تحويل الجرد لسند تسوية');
     } finally {
       setConvertingSession(null);
     }
-  };
+  }, [branchId, loadBalances, loadCountSessions, loadAdjustments, message]);
 
   // Directly Approve an existing Draft Adjustment Voucher (Supervisor Scoped Permission)
-  const handleApproveAdjustment = async (adjId) => {
+  const handleApproveAdjustment = useCallback(async (adjId) => {
     try {
       const res = await api.put(`/api/swm/stock-adjustments/${adjId}/approve`);
       if (res.data.success) {
         message.success(res.data.message || 'تم اعتماد سند التسوية وتطبيق الكميات على المخزون');
-        loadBalances();
-        loadAdjustments();
+        loadBalances(true);
+        loadAdjustments(true);
       }
     } catch (err) {
       message.error(err.response?.data?.message || 'فشل في اعتماد سند التسوية');
     }
-  };
+  }, [loadBalances, loadAdjustments, message]);
+
+  const sessionColumns = useMemo(() => [
+    {
+      title: 'رمز جلسة الجرد',
+      dataIndex: 'count_session',
+      key: 'count_session',
+      render: (v) => <strong style={{ color: '#0369a1' }}>{v}</strong>
+    },
+    {
+      title: 'تاريخ الجرد',
+      dataIndex: 'count_date',
+      key: 'count_date',
+      render: (v) => (v ? new Date(v).toLocaleDateString('ar-EG') : '—')
+    },
+    {
+      title: 'الأصناف المجرودة',
+      dataIndex: 'items_counted',
+      key: 'items_counted',
+      align: 'center',
+      render: (v) => <Tag color="blue">{v} صنف</Tag>
+    },
+    {
+      title: 'الفروقات (عجز / زيادة)',
+      dataIndex: 'discrepancies_count',
+      key: 'discrepancies_count',
+      align: 'center',
+      render: (v) => {
+        const d = parseInt(v || 0, 10);
+        return d > 0 ? (
+          <Tag color="red">{d} صنف به فارق</Tag>
+        ) : (
+          <Tag color="green">مطابق 100%</Tag>
+        );
+      }
+    },
+    {
+      title: 'حالة الجرد',
+      dataIndex: 'status',
+      key: 'status',
+      align: 'center',
+      render: (v) => {
+        if (v === 'adjusted') return <Tag color="success">تمت التسوية وتطبيقها</Tag>;
+        if (v === 'verified') return <Tag color="green">مؤكد ومطابق</Tag>;
+        return <Tag color="gold">مسجل بانتظار التسوية</Tag>;
+      }
+    },
+    {
+      title: 'الإجراء',
+      key: 'action',
+      render: (_, r) => {
+        const d = parseInt(r.discrepancies_count || 0, 10);
+        if (r.status === 'adjusted') {
+          return <span style={{ color: '#059669', fontSize: 12, fontWeight: 700 }}>سند التسوية معتمد</span>;
+        }
+        if (d === 0) {
+          return <span style={{ color: '#64748b', fontSize: 12 }}>لا يتطلب تسوية</span>;
+        }
+        return (
+          <Button
+            type="primary"
+            size="small"
+            loading={convertingSession === r.count_session}
+            onClick={() => handleConvertToAdjustment(r.count_session)}
+            style={{ backgroundColor: '#0284c7', borderColor: '#0284c7', fontWeight: 600, fontSize: 12 }}
+          >
+            إنشاء واعتماد سند تسوية
+          </Button>
+        );
+      }
+    }
+  ], [convertingSession, handleConvertToAdjustment]);
+
+  const adjustmentColumns = useMemo(() => [
+    {
+      title: 'رقم السند',
+      dataIndex: 'adjustment_number',
+      key: 'adjustment_number',
+      render: (v) => <strong style={{ color: '#0369a1' }}>{v}</strong>
+    },
+    {
+      title: 'السبب والملاحظات',
+      dataIndex: 'reason',
+      key: 'reason'
+    },
+    {
+      title: 'صافي التغير بالكميات',
+      dataIndex: 'net_qty_change',
+      key: 'net_qty_change',
+      align: 'center',
+      render: (v) => {
+        const q = parseInt(v || 0, 10);
+        return q >= 0 ? (
+          <span style={{ color: '#16a34a', fontWeight: 700 }}>+{q}</span>
+        ) : (
+          <span style={{ color: '#dc2626', fontWeight: 700 }}>{q}</span>
+        );
+      }
+    },
+    {
+      title: 'قيمة الفارق المالي',
+      dataIndex: 'total_variance_cost',
+      key: 'total_variance_cost',
+      render: (v) => `${parseFloat(v || 0).toLocaleString()} ج.م`
+    },
+    {
+      title: 'الحالة',
+      dataIndex: 'status',
+      key: 'status',
+      align: 'center',
+      render: (v) => (v === 'approved' ? <Tag color="success">معتمد ومطبق</Tag> : <Tag color="warning">مسودة</Tag>)
+    },
+    {
+      title: 'اعتماد المشرف',
+      key: 'approve',
+      align: 'center',
+      render: (_, r) => {
+        if (r.status === 'approved') {
+          return (
+            <span style={{ color: '#059669', fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <CheckCircle2 size={13} />
+              معتمد ({r.approved_by_name || 'المشرف'})
+            </span>
+          );
+        }
+        return (
+          <Popconfirm
+            title="هل تريد اعتماد سند التسوية وتطبيق الكميات فوراً على المخزون؟"
+            onConfirm={() => handleApproveAdjustment(r.id)}
+            okText="نعم، اعتمد"
+            cancelText="إلغاء"
+          >
+            <Button size="small" type="primary" style={{ backgroundColor: '#10b981', borderColor: '#10b981', fontWeight: 700 }}>
+              اعتماد السند
+            </Button>
+          </Popconfirm>
+        );
+      }
+    }
+  ], [handleApproveAdjustment]);
+
+  const stockTakeModalColumns = useMemo(() => [
+    {
+      title: 'الصنف / الباركود',
+      dataIndex: 'product_name',
+      key: 'product_name',
+      render: (v, r) => (
+        <div>
+          <strong>{v}</strong>
+          <div style={{ fontSize: 11, color: '#64748b' }}>{r.barcode || r.product_code}</div>
+        </div>
+      )
+    },
+    {
+      title: 'رصيد النظام',
+      dataIndex: 'system_qty',
+      key: 'system_qty',
+      align: 'center',
+      render: (v) => <span style={{ fontWeight: 700 }}>{v}</span>
+    },
+    {
+      title: 'العدد الفعلي بالجرد',
+      key: 'actual_qty',
+      align: 'center',
+      render: (_, r) => (
+        <InputNumber
+          min={0}
+          value={r.actual_qty}
+          onChange={(val) => handleUpdateCountQty(r.product_id, r.variant_id, val)}
+          style={{ width: 90, borderRadius: 6, fontWeight: 700 }}
+        />
+      )
+    },
+    {
+      title: 'الفارق',
+      key: 'diff',
+      align: 'center',
+      render: (_, r) => {
+        const diff = r.actual_qty - r.system_qty;
+        if (diff === 0) return <Tag color="green">مطابق</Tag>;
+        if (diff > 0) return <Tag color="blue">+{diff} (فائض)</Tag>;
+        return <Tag color="red">{diff} (عجز)</Tag>;
+      }
+    }
+  ], [handleUpdateCountQty]);
 
   return (
     <Card
@@ -336,10 +602,10 @@ export default function InventoryStockCard({ branchId, currentUser }) {
                     prefix={<Search size={15} color="#94a3b8" />}
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    onPressEnter={loadBalances}
+                    onPressEnter={() => loadBalances(true)}
                     style={{ maxWidth: 380, borderRadius: 8 }}
                   />
-                  <Button onClick={loadBalances} icon={<RotateCw size={14} />}>
+                  <Button onClick={() => loadBalances(true)} icon={<RotateCw size={14} />}>
                     تحديث الأرصدة
                   </Button>
                 </div>
@@ -348,63 +614,9 @@ export default function InventoryStockCard({ branchId, currentUser }) {
                   size="small"
                   loading={loading}
                   dataSource={inventoryItems}
-                  rowKey={(r) => r.product_id + '-' + (r.variant_id || 0)}
+                  rowKey={inventoryRowKey}
                   pagination={{ pageSize: 8 }}
-                  columns={[
-                    {
-                      title: 'كود / باركود',
-                      dataIndex: 'barcode',
-                      key: 'barcode',
-                      render: (v, r) => (
-                        <div>
-                          <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0369a1' }}>
-                            {v || r.product_code}
-                          </span>
-                          {r.variant_sku && <div style={{ fontSize: 11, color: '#64748b' }}>{r.variant_sku}</div>}
-                        </div>
-                      )
-                    },
-                    {
-                      title: 'اسم الصنف',
-                      dataIndex: 'product_name',
-                      key: 'product_name',
-                      render: (v, r) => (
-                        <div>
-                          <strong style={{ color: '#0f172a' }}>{v}</strong>
-                          {(r.color || r.size) && (
-                            <span style={{ fontSize: 11, color: '#64748b', marginRight: 6 }}>
-                              [{r.color} - {r.size}]
-                            </span>
-                          )}
-                        </div>
-                      )
-                    },
-                    {
-                      title: 'سعر البيع',
-                      dataIndex: 'selling_price',
-                      key: 'selling_price',
-                      render: (v) => `${parseFloat(v || 0).toLocaleString()} ج.م`
-                    },
-                    {
-                      title: 'الرصيد المتاح بالنظام',
-                      dataIndex: 'system_qty',
-                      key: 'system_qty',
-                      align: 'center',
-                      render: (v, r) => {
-                        const q = parseInt(v || 0, 10);
-                        const min = parseInt(r.reorder_level || 5, 10);
-                        if (q <= 0) return <Tag color="error">نافد (0)</Tag>;
-                        if (q <= min) return <Tag color="warning">{q} قطعة (منخفض)</Tag>;
-                        return <Tag color="success">{q} قطعة</Tag>;
-                      }
-                    },
-                    {
-                      title: 'إجمالي القيمة',
-                      dataIndex: 'stock_value',
-                      key: 'stock_value',
-                      render: (v) => `${parseFloat(v || 0).toLocaleString()} ج.م`
-                    }
-                  ]}
+                  columns={BALANCE_COLUMNS}
                 />
               </div>
             )
@@ -425,76 +637,7 @@ export default function InventoryStockCard({ branchId, currentUser }) {
                   rowKey="count_session"
                   pagination={{ pageSize: 6 }}
                   locale={{ emptyText: 'لا توجد جلسات جرد سابقة مسجلة' }}
-                  columns={[
-                    {
-                      title: 'رمز جلسة الجرد',
-                      dataIndex: 'count_session',
-                      key: 'count_session',
-                      render: (v) => <strong style={{ color: '#0369a1' }}>{v}</strong>
-                    },
-                    {
-                      title: 'تاريخ الجرد',
-                      dataIndex: 'count_date',
-                      key: 'count_date',
-                      render: (v) => (v ? new Date(v).toLocaleDateString('ar-EG') : '—')
-                    },
-                    {
-                      title: 'الأصناف المجرودة',
-                      dataIndex: 'items_counted',
-                      key: 'items_counted',
-                      align: 'center',
-                      render: (v) => <Tag color="blue">{v} صنف</Tag>
-                    },
-                    {
-                      title: 'الفروقات (عجز / زيادة)',
-                      dataIndex: 'discrepancies_count',
-                      key: 'discrepancies_count',
-                      align: 'center',
-                      render: (v) => {
-                        const d = parseInt(v || 0, 10);
-                        return d > 0 ? (
-                          <Tag color="red">{d} صنف به فارق</Tag>
-                        ) : (
-                          <Tag color="green">مطابق 100%</Tag>
-                        );
-                      }
-                    },
-                    {
-                      title: 'حالة الجرد',
-                      dataIndex: 'status',
-                      key: 'status',
-                      align: 'center',
-                      render: (v) => {
-                        if (v === 'adjusted') return <Tag color="success">تمت التسوية وتطبيقها</Tag>;
-                        if (v === 'verified') return <Tag color="green">مؤكد ومطابق</Tag>;
-                        return <Tag color="gold">مسجل بانتظار التسوية</Tag>;
-                      }
-                    },
-                    {
-                      title: 'الإجراء',
-                      key: 'action',
-                      render: (_, r) => {
-                        const d = parseInt(r.discrepancies_count || 0, 10);
-                        if (r.status === 'adjusted') {
-                          return <span style={{ color: '#059669', fontSize: 12, fontWeight: 700 }}>سند التسوية معتمد</span>;
-                        }
-                        if (d === 0) {
-                          return <span style={{ color: '#64748b', fontSize: 12 }}>لا يتطلب تسوية</span>;
-                        }
-                        return (
-                          <Button
-                            type="primary"
-                            size="small"
-                            loading={convertingSession === r.count_session}
-                            onClick={() => handleConvertToAdjustment(r.count_session)}
-                            style={{ backgroundColor: '#0284c7', borderColor: '#0284c7', fontWeight: 600, fontSize: 12 }}
-                          >
-                            إنشاء واعتماد سند تسوية
-                          </Button>
-                        );
-                      }
-                    }
-                  ]}
+                  columns={sessionColumns}
                 />
               </div>
             )
@@ -515,73 +658,7 @@ export default function InventoryStockCard({ branchId, currentUser }) {
                   rowKey="id"
                   pagination={{ pageSize: 6 }}
                   locale={{ emptyText: 'لا توجد سندات تسوية مسجلة لهذا الفرع' }}
-                  columns={[
-                    {
-                      title: 'رقم السند',
-                      dataIndex: 'adjustment_number',
-                      key: 'adjustment_number',
-                      render: (v) => <strong style={{ color: '#0369a1' }}>{v}</strong>
-                    },
-                    {
-                      title: 'السبب والملاحظات',
-                      dataIndex: 'reason',
-                      key: 'reason'
-                    },
-                    {
-                      title: 'صافي التغير بالكميات',
-                      dataIndex: 'net_qty_change',
-                      key: 'net_qty_change',
-                      align: 'center',
-                      render: (v) => {
-                        const q = parseInt(v || 0, 10);
-                        return q >= 0 ? (
-                          <span style={{ color: '#16a34a', fontWeight: 700 }}>+{q}</span>
-                        ) : (
-                          <span style={{ color: '#dc2626', fontWeight: 700 }}>{q}</span>
-                        );
-                      }
-                    },
-                    {
-                      title: 'قيمة الفارق المالي',
-                      dataIndex: 'total_variance_cost',
-                      key: 'total_variance_cost',
-                      render: (v) => `${parseFloat(v || 0).toLocaleString()} ج.م`
-                    },
-                    {
-                      title: 'الحالة',
-                      dataIndex: 'status',
-                      key: 'status',
-                      align: 'center',
-                      render: (v) => (v === 'approved' ? <Tag color="success">معتمد ومطبق</Tag> : <Tag color="warning">مسودة</Tag>)
-                    },
-                    {
-                      title: 'اعتماد المشرف',
-                      key: 'approve',
-                      align: 'center',
-                      render: (_, r) => {
-                        if (r.status === 'approved') {
-                          return (
-                            <span style={{ color: '#059669', fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <CheckCircle2 size={13} />
-                              معتمد ({r.approved_by_name || 'المشرف'})
-                            </span>
-                          );
-                        }
-                        return (
-                          <Popconfirm
-                            title="هل تريد اعتماد سند التسوية وتطبيق الكميات فوراً على المخزون؟"
-                            onConfirm={() => handleApproveAdjustment(r.id)}
-                            okText="نعم، اعتمد"
-                            cancelText="إلغاء"
-                          >
-                            <Button size="small" type="primary" style={{ backgroundColor: '#10b981', borderColor: '#10b981', fontWeight: 700 }}>
-                              اعتماد السند
-                            </Button>
-                          </Popconfirm>
-                        );
-                      }
-                    }
-                  ]}
+                  columns={adjustmentColumns}
                 />
               </div>
             )
@@ -625,52 +702,9 @@ export default function InventoryStockCard({ branchId, currentUser }) {
           <Table
             size="small"
             dataSource={stockTakeItems}
-            rowKey={(r) => r.product_id + '-' + (r.variant_id || 0)}
+            rowKey={inventoryRowKey}
             pagination={false}
-            columns={[
-              {
-                title: 'الصنف / الباركود',
-                dataIndex: 'product_name',
-                key: 'product_name',
-                render: (v, r) => (
-                  <div>
-                    <strong>{v}</strong>
-                    <div style={{ fontSize: 11, color: '#64748b' }}>{r.barcode || r.product_code}</div>
-                  </div>
-                )
-              },
-              {
-                title: 'رصيد النظام',
-                dataIndex: 'system_qty',
-                key: 'system_qty',
-                align: 'center',
-                render: (v) => <span style={{ fontWeight: 700 }}>{v}</span>
-              },
-              {
-                title: 'العدد الفعلي بالجرد',
-                key: 'actual_qty',
-                align: 'center',
-                render: (_, r) => (
-                  <InputNumber
-                    min={0}
-                    value={r.actual_qty}
-                    onChange={(val) => handleUpdateCountQty(r.product_id, r.variant_id, val)}
-                    style={{ width: 90, borderRadius: 6, fontWeight: 700 }}
-                  />
-                )
-              },
-              {
-                title: 'الفارق',
-                key: 'diff',
-                align: 'center',
-                render: (_, r) => {
-                  const diff = r.actual_qty - r.system_qty;
-                  if (diff === 0) return <Tag color="green">مطابق</Tag>;
-                  if (diff > 0) return <Tag color="blue">+{diff} (فائض)</Tag>;
-                  return <Tag color="red">{diff} (عجز)</Tag>;
-                }
-              }
-            ]}
+            columns={stockTakeModalColumns}
           />
         </div>
       </Modal>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, memo } from 'react';
 import { Button, Typography } from 'antd';
 import { PrinterOutlined, FilePdfOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import { Trophy } from 'lucide-react';
@@ -105,7 +105,7 @@ function formatReceiptDate(dateVal) {
   return `${y}/${m}/${day} - ${formattedHours}:${minutes} ${ampm}`;
 }
 
-export default function ThermalReceipt({ invoice, onClose, settings: customSettings = null }) {
+const ThermalReceipt = memo(function ThermalReceipt({ invoice, onClose, settings: customSettings = null }) {
   if (!invoice) return null;
 
   const [receiptSettings, setReceiptSettings] = useState(() => customSettings || getCachedReceiptSettings());
@@ -532,4 +532,6 @@ export default function ThermalReceipt({ invoice, onClose, settings: customSetti
       </div>
     </div>
   );
-}
+});
+
+export default ThermalReceipt;

@@ -1,5 +1,12 @@
 {
   "skills": {
+    "ant-design": {
+      "commit": "e65d2d3da9a2a129885131f5aeffe2c9037f83cb",
+      "computedHash": "dafacb3003b3e1ac788ad521ab5d3c17521b435350016aa692e5eda07a390ac9",
+      "skillPath": "skills/ant-design/SKILL.md",
+      "source": "ant-design/antd-skill",
+      "sourceType": "github"
+    },
     "architecture-patterns": {
       "computedHash": "6053aa0bf34accf09660a81bb7baa6afc9c44d0275ee99b25ef904dd143a451d",
       "skillPath": "plugins/backend-development/skills/architecture-patterns/SKILL.md",
@@ -101,6 +108,13 @@
       "computedHash": "",
       "skillPath": "skills/react-best-practices/SKILL.md",
       "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
+    },
+    "vite": {
+      "commit": "33347c73b1227a4e15ee653fc4d617ac2e820b86",
+      "computedHash": "db9eea82d8bf6ce0f60a4a1d94a626c718df7d97160b5f1d5b150647e0c401b3",
+      "skillPath": "skills/vite/SKILL.md",
+      "source": "antfu/skills",
       "sourceType": "github"
     },
     "web-design-guidelines": {
